@@ -1,0 +1,30 @@
+name: WhisperMac
+options:
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  WhisperCore:
+    path: .
+  ArgmaxOSS:
+    url: https://github.com/argmaxinc/argmax-oss-swift
+    exactVersion: "1.1.1"
+targets:
+  WhisperMac:
+    type: application
+    platform: macOS
+    sources: [WhisperMac]
+    dependencies:
+      - package: WhisperCore
+        product: WhisperCore
+      - package: ArgmaxOSS
+        product: WhisperKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.whispermac.app
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_APP_SANDBOX: NO

@@ -1,0 +1,17 @@
+.DS_Store
+.build/
+.swiftpm/
+.swift-toolchain/
+DerivedData/
+build/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xcuserstate
+*.xcarchive
+*.ipa
+*.dSYM
+*.dSYM.zip
+*.mlmodel
+*.mlmodelc/
+*.mlpackage/
