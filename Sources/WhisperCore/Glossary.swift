@@ -3,10 +3,11 @@ import Foundation
 public enum LectureFilename {
     public static func course(in url: URL) -> String? {
         guard url.pathExtension.lowercased() == "mp3" else { return nil }
-        let name = url.deletingPathExtension().lastPathComponent
+        // macOS often stores Hangul file names decomposed (NFD); the pattern only matches composed text.
+        let name = url.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping
         guard let suffix = name.range(of: #"_[0-9]{2}주차_[0-9]+강\z"#, options: .regularExpression),
               suffix.lowerBound != name.startIndex else { return nil }
-        return String(name[..<suffix.lowerBound]).precomposedStringWithCanonicalMapping
+        return String(name[..<suffix.lowerBound])
     }
 
     public static func resultName(for url: URL) -> String {

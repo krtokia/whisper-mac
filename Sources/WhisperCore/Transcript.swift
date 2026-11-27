@@ -87,6 +87,19 @@ public struct TranscriptSegment: Codable, Equatable, Sendable {
     var hasText: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    /// The part of the segment made of words whose midpoint is at or after `time`, or nil if none remain.
+    func keepingWords(from time: Double) -> TranscriptSegment? {
+        let kept = words.filter { $0.start + ($0.end - $0.start) / 2 >= time }
+        guard let first = kept.first else { return nil }
+        if kept.count == words.count { return self }
+        // Whisper word tokens carry their own leading spaces; plain words need a separator.
+        let spaced = kept.contains { $0.text.first?.isWhitespace == true || $0.text.last?.isWhitespace == true }
+        let joined = kept.map(\.text).joined(separator: spaced ? "" : " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return TranscriptSegment(start: first.start, end: end, text: joined, avgLogprob: avgLogprob,
+                                 compressionRatio: compressionRatio, noSpeechProb: noSpeechProb, words: kept)
+    }
 }
 
 public enum TranscriptFormat {

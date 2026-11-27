@@ -15,6 +15,7 @@ public enum LectureConfiguration {
     public static let maximumWordSeconds = 2.0
     public static let retryRisk = 0.35
     public static let minimumImprovement = 3.0
+    public static let minimumRetainedCoverage = 0.6
     public static let flagWeight = 0.10
     public static let repetitionWeight = 0.35
     public static let baseScore = 100.0

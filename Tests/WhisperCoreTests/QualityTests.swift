@@ -56,4 +56,22 @@ final class QualityTests: XCTestCase {
         let singleSilence = WindowCandidate(pass: .withoutContext, segments: [silent], boundaryStart: nil)
         XCTAssertEqual(WindowCandidate.choose(baseline: doubleSilence, retries: [singleSilence]).pass, .baseline)
     }
+
+    func testCandidateThatDropsMostSpeechIsNotChosen() {
+        let full = (0..<60).map { index in
+            segment(Double(index) * 8, Double(index) * 8 + 8, "문장 \(index) 고유 \(index * 7)", log: index < 3 ? -1.2 : -0.3)
+        }
+        let baseline = WindowCandidate(pass: .baseline, segments: full, boundaryStart: nil)
+        let sparse = WindowCandidate(pass: .withoutContext, segments: [segment(0, 8, "문장 하나", log: -0.3)], boundaryStart: nil)
+        XCTAssertGreaterThan(sparse.score!, baseline.score! + 3)
+        XCTAssertEqual(WindowCandidate.choose(baseline: baseline, retries: [sparse]).pass, .baseline)
+
+        // A cleaner retry that still covers the speech is chosen.
+        let clean = WindowCandidate(pass: .widerSampling, segments: full.map { segment($0.start, $0.end, $0.text, log: -0.3) },
+                                    boundaryStart: nil)
+        XCTAssertEqual(WindowCandidate.choose(baseline: baseline, retries: [sparse, clean]).pass, .widerSampling)
+        XCTAssertEqual(baseline.coverage, 480)
+        XCTAssertEqual(WindowCandidate(pass: .baseline, segments: [segment(0, 4, "가"), segment(2, 6, "나"), segment(9, 9, "다")],
+                                       boundaryStart: nil).coverage, 6)
+    }
 }

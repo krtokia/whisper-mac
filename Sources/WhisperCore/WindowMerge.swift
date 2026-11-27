@@ -1,11 +1,22 @@
 import Foundation
 
 enum WindowMerge {
-    static func ownedSegments(_ segments: [TranscriptSegment], by window: LectureWindow) -> [TranscriptSegment] {
-        segments.filter {
-            let midpoint = $0.start + ($0.end - $0.start) / 2
-            return midpoint >= window.ownedStart
-                && (midpoint < window.ownedEnd || (window.ownedEnd == window.end && midpoint == window.end))
+    /// Segments this window contributes. `coveredUntil` is where the transcript kept from earlier windows ends;
+    /// when given, the window starts there instead of at its fixed owned start, so speech the previous window
+    /// dropped at the boundary is not lost. A segment that straddles that point keeps only its later words.
+    static func ownedSegments(
+        _ segments: [TranscriptSegment], by window: LectureWindow, after coveredUntil: Double? = nil
+    ) -> [TranscriptSegment] {
+        let lower = coveredUntil ?? window.ownedStart
+        return segments.compactMap { segment in
+            let midpoint = segment.start + (segment.end - segment.start) / 2
+            guard midpoint < window.ownedEnd || (window.ownedEnd == window.end && midpoint == window.end) else {
+                return nil
+            }
+            if coveredUntil != nil, segment.start < lower, lower < segment.end, !segment.words.isEmpty {
+                return segment.keepingWords(from: lower)
+            }
+            return midpoint >= lower ? segment : nil
         }
     }
 

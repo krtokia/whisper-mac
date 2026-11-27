@@ -86,6 +86,43 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(WindowMerge.ownedSegments([final], by: windows[1]), [final])
     }
 
+    func testFilenameMatchesDecomposedHangulFromTheFileSystem() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let decomposed = "마케팅관리론_03주차_1강.mp3".decomposedStringWithCanonicalMapping
+        FileManager.default.createFile(atPath: folder.appendingPathComponent(decomposed).path, contents: Data())
+        let listed = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        XCTAssertEqual(LectureFilename.course(in: listed), "마케팅관리론")
+    }
+
+    func testOwnershipContinuesFromWherePreviousWindowStopped() throws {
+        let windows = try WindowPlanner.plan(duration: 960)
+        // The first window heard one long segment whose midpoint is past its owned end, so it kept nothing there.
+        XCTAssertEqual(WindowMerge.ownedSegments([segment(465, 480, "가 나 다")], by: windows[0]), [])
+        // The second window cut the same speech in two; both halves must survive.
+        let early = segment(462, 470, "가 나")
+        let late = segment(470, 476, "다")
+        XCTAssertEqual(WindowMerge.ownedSegments([early, late], by: windows[1]), [late])
+        XCTAssertEqual(WindowMerge.ownedSegments([early, late], by: windows[1], after: 460), [early, late])
+    }
+
+    func testOwnershipTrimsStraddlingSegmentToWordsAfterCoveredTime() throws {
+        let window = try WindowPlanner.plan(duration: 960)[1]
+        let words = [TranscriptWord(text: " 이미", start: 470, end: 472), TranscriptWord(text: " 나온", start: 472, end: 474),
+                     TranscriptWord(text: " 새", start: 474.5, end: 475), TranscriptWord(text: " 내용", start: 475, end: 476)]
+        let straddling = segment(470, 476, "이미 나온 새 내용", log: -0.4, words: words)
+        let kept = WindowMerge.ownedSegments([straddling], by: window, after: 474)
+        XCTAssertEqual(kept.map(\.text), ["새 내용"])
+        XCTAssertEqual(kept.first?.start, 474.5)
+        XCTAssertEqual(kept.first?.avgLogprob, -0.4)
+        XCTAssertEqual(kept.first?.words.count, 2)
+        // Entirely before the covered time: dropped. Without word timings: decided by the midpoint.
+        XCTAssertEqual(WindowMerge.ownedSegments([straddling], by: window, after: 476), [])
+        XCTAssertEqual(WindowMerge.ownedSegments([segment(470, 476, "낱말 없음")], by: window, after: 474), [])
+        XCTAssertEqual(WindowMerge.ownedSegments([segment(470, 476, "낱말 없음")], by: window, after: 472).count, 1)
+    }
+
     func testBoundaryDuplicateUsesSimilarityAndOverlapOnBothSides() {
         let previous = [segment(467, 473, "ABC, 가나다! 라마바사아자차카타")]
         let repeated = segment(472, 474, "abc 가나다라마바사아자차카파")

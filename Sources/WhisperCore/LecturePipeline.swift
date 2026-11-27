@@ -46,15 +46,30 @@ public struct WindowCandidate: Codable, Sendable {
         self.error = error.localizedDescription
     }
 
+    /// Seconds of audio covered by segments that carry text, counting overlapping segments once.
+    var coverage: Double {
+        var total = 0.0
+        var coveredUntil = -Double.infinity
+        for segment in segments.filter(\.hasText).sorted(by: { $0.start < $1.start }) {
+            let start = max(segment.start, coveredUntil)
+            if segment.end > start { total += segment.end - start }
+            coveredUntil = max(coveredUntil, segment.end)
+        }
+        return total
+    }
+
     static func choose(baseline: Self, retries: [Self]) -> Self {
         guard let baselineScore = baseline.score else { return baseline }
         let hasBaselineText = baseline.segments.contains(where: \.hasText)
+        // The score only counts flagged segments, so a retry that drops most of the speech would look best.
+        let requiredCoverage = baseline.coverage * LectureConfiguration.minimumRetainedCoverage
         var chosen = baseline
         var topScore = baselineScore
         for retry in retries {
             guard let score = retry.score, score > topScore,
                   score >= baselineScore + LectureConfiguration.minimumImprovement,
-                  !hasBaselineText || retry.segments.contains(where: \.hasText) else { continue }
+                  !hasBaselineText || retry.segments.contains(where: \.hasText),
+                  retry.coverage >= requiredCoverage else { continue }
             chosen = retry
             topScore = score
         }
@@ -126,7 +141,9 @@ public struct LecturePipeline: Sendable {
 
             let selected = WindowCandidate.choose(baseline: baseline, retries: retries)
             let candidates = [baseline] + retries
-            let owned = WindowMerge.ownedSegments(selected.segments, by: window)
+            // Continue from where the kept transcript actually ends, since the two windows cut segments differently.
+            let coveredUntil = window.index == 0 ? nil : transcript.map(\.end).max() ?? window.start
+            let owned = WindowMerge.ownedSegments(selected.segments, by: window, after: coveredUntil)
             let unique = WindowMerge.removingDuplicates(owned, after: previous, windowStart: window.start)
             let processed = try await postProcessor.process(
                 audioURL: audioURL, window: window, selected: unique, candidates: candidates
