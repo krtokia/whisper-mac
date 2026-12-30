@@ -58,3 +58,7 @@ swift test
 | `slides/` | 넣어 둔 교안 PDF 와 읽어 둔 글자 |
 | `models/` | 받은 전사 모델 |
 | `keys.json` | API 키 |
+
+## 라이선스
+
+[MIT](LICENSE). 전사 엔진 whisper.cpp 도 MIT 입니다.
