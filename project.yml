@@ -1,5 +1,6 @@
 name: WhisperMac
 options:
+  developmentLanguage: ko
   deploymentTarget:
     macOS: "14.0"
 packages:
@@ -12,6 +13,20 @@ targets:
     type: application
     platform: macOS
     sources: [WhisperMac]
+    info:
+      path: WhisperMac/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: ko
+        CFBundleLocalizations: [ko, en]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Lecture recording
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.mp3]
+          - CFBundleTypeName: Lecture slides
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.adobe.pdf]
     dependencies:
       - package: WhisperCore
         product: WhisperCore

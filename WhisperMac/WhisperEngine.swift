@@ -16,9 +16,9 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
     var name: String {
         switch self {
         case .turbo: return "large-v3-turbo"
-        case .turboCompact: return "large-v3-turbo 압축"
+        case .turboCompact: return String(localized: "large-v3-turbo 압축")
         case .large: return "large-v3"
-        case .largeCompact: return "large-v3 압축"
+        case .largeCompact: return String(localized: "large-v3 압축")
         case .medium: return "medium"
         case .small: return "small"
         }
@@ -38,12 +38,12 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
     /// What the model is for, in a few words.
     var note: String {
         switch self {
-        case .turbo: return "빠르고 정확함"
-        case .turboCompact: return "메모리가 적은 맥에 맞음"
-        case .large: return "가장 큼, 몇 배 느림"
-        case .largeCompact: return "large-v3 를 줄인 것"
-        case .medium: return "한 단계 작은 모델"
-        case .small: return "가장 가볍고 덜 정확함"
+        case .turbo: return String(localized: "빠르고 정확함")
+        case .turboCompact: return String(localized: "메모리가 적은 맥에 맞음")
+        case .large: return String(localized: "가장 큼, 몇 배 느림")
+        case .largeCompact: return String(localized: "large-v3 를 줄인 것")
+        case .medium: return String(localized: "한 단계 작은 모델")
+        case .small: return String(localized: "가장 가볍고 덜 정확함")
         }
     }
 
@@ -106,7 +106,12 @@ actor WhisperEngine: LectureDecoder {
     }
 
     func duration(of url: URL) throws -> Double {
-        let file = try AVAudioFile(forReading: url)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw AudioError(message: String(localized: "파일을 찾을 수 없습니다. 옮겼거나 지웠는지 확인해 주세요."))
+        }
+        guard let file = try? AVAudioFile(forReading: url) else {
+            throw AudioError(message: String(localized: "소리를 읽을 수 없습니다. 파일이 깨졌거나 MP3 가 아닙니다."))
+        }
         let duration = Double(file.length) / file.fileFormat.sampleRate
         guard duration.isFinite, duration > 0 else { throw WindowPlanner.PlanningError.invalidDuration }
         return duration
@@ -348,10 +353,16 @@ private enum EngineError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missingModel: return "전사 모델을 불러올 수 없습니다."
-        case .emptyAudio: return "이 구간에서 읽을 수 있는 오디오가 없습니다."
-        case .decodingFailed: return "이 구간을 전사하지 못했습니다."
-        case .downloadFailed: return "전사 모델을 내려받지 못했습니다."
+        case .missingModel: return String(localized: "전사 모델을 불러올 수 없습니다.")
+        case .emptyAudio: return String(localized: "이 구간에서 읽을 수 있는 오디오가 없습니다.")
+        case .decodingFailed: return String(localized: "이 구간을 전사하지 못했습니다.")
+        case .downloadFailed: return String(localized: "전사 모델을 내려받지 못했습니다.")
         }
     }
+}
+
+/// A recording that cannot be opened, said in words the queue can show.
+struct AudioError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }

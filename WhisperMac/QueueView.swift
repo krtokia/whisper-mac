@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 struct QueueView: View {
     @ObservedObject var app: AppModel
     @State private var isDropTarget = false
-    @State private var isChoosingFiles = false
 
     var body: some View {
         VStack(spacing: 10) {
@@ -14,11 +13,11 @@ struct QueueView: View {
                     Image(systemName: "arrow.down.doc")
                         .font(.system(size: 40))
                         .foregroundStyle(isDropTarget ? Color.accentColor : .secondary)
-                    Text("강의 MP3 를 여기에 끌어다 놓으세요")
+                    Text(String(localized: "강의 MP3 를 여기에 끌어다 놓으세요"))
                         .font(.title3)
-                    Text("여러 개를 한꺼번에 넣으면 차례로 전사합니다. 교안 PDF 도 같이 넣을 수 있습니다.")
+                    Text(String(localized: "여러 개를 한꺼번에 넣으면 차례로 전사합니다. 교안 PDF 도 같이 넣을 수 있습니다."))
                         .foregroundStyle(.secondary)
-                    Button("파일 고르기…") { isChoosingFiles = true }
+                    Button(String(localized: "파일 고르기…")) { app.chooseFiles() }
                         .controlSize(.large)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -35,9 +34,8 @@ struct QueueView: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                     Spacer()
-                    Button("끝난 항목 지우기") { app.clearFinished() }
+                    Button(String(localized: "끝난 항목 지우기")) { app.clearFinished() }
                         .disabled(!app.jobs.contains { $0.status.isFinished })
-                    Button("파일 추가…") { isChoosingFiles = true }
                 }
 
                 List(app.jobs) { job in
@@ -50,9 +48,12 @@ struct QueueView: View {
             }
 
             HStack(spacing: 6) {
-                Image(systemName: "gearshape")
-                Text(setup)
-                    .lineLimit(1)
+                SettingsLink {
+                    Label(setup, systemImage: "gearshape")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "설정 열기 (⌘,)"))
                 Spacer()
             }
             .font(.callout)
@@ -63,24 +64,18 @@ struct QueueView: View {
         .dropDestination(for: URL.self, action: { urls, _ in
             app.enqueue(urls)
         }, isTargeted: { isDropTarget = $0 })
-        .fileImporter(isPresented: $isChoosingFiles, allowedContentTypes: [.mp3, .pdf], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls): app.enqueue(urls)
-            case .failure(let error): app.message = error.localizedDescription
-            }
-        }
         .padding(8)
     }
 
     private var summary: String {
         let finished = app.jobs.filter(\.status.isFinished).count
-        return "\(app.jobs.count)개 중 \(finished)개 끝남"
+        return String(localized: "\(app.jobs.count)개 중 \(finished)개 끝남")
     }
 
     /// What the next lecture will be transcribed and corrected with.
     private var setup: String {
-        let model = "모델 \(app.model.name)" + (app.modelStates[app.model] == .ready ? "" : " (시작할 때 \(app.model.size) 받음)")
-        let correction = app.correctionMethod == .off ? "낱말 교정 끔" : "낱말 교정 \(app.correctionMethod.name)"
+        let model = String(localized: "모델 \(app.model.name)") + (app.modelStates[app.model] == .ready ? "" : String(localized: " (시작할 때 \(app.model.size) 받음)"))
+        let correction = app.correctionMethod == .off ? String(localized: "낱말 교정 끔") : String(localized: "낱말 교정 \(app.correctionMethod.name)")
         return model + "  ·  " + correction
     }
 }
@@ -120,11 +115,11 @@ private struct JobRow: View {
             }
             Spacer()
             if job.status.canCancel {
-                Button("취소") { app.cancel(job.id) }
+                Button(String(localized: "취소")) { app.cancel(job.id) }
             } else if job.status.isCompleted {
-                Button("결과 열기") { app.openResult(for: job.url) }
+                Button(String(localized: "결과 열기")) { app.openResult(for: job.url) }
             } else if job.status.canRetry {
-                Button("다시 시도") { app.retry(job.id) }
+                Button(String(localized: "다시 시도")) { app.retry(job.id) }
             }
         }
         .padding(.vertical, 5)
@@ -134,9 +129,9 @@ private struct JobRow: View {
         let matched = SlideMatch.pick(app.slideNames, for: job.url)
         let current = app.slideName(for: job)
         return Menu {
-            Picker("교안", selection: Binding(get: { job.slide }, set: { app.setSlide($0, for: job.id) })) {
-                Text(matched.map { "자동 · \($0.dropLast(4))" } ?? "자동 · 전사한 뒤 내용이 맞는 교안").tag(SlideChoice.automatic)
-                Text("교안 없이").tag(SlideChoice.none)
+            Picker(String(localized: "교안"), selection: Binding(get: { job.slide }, set: { app.setSlide($0, for: job.id) })) {
+                Text(matched.map { String(localized: "자동 · \(String($0.dropLast(4)))") } ?? String(localized: "자동 · 전사한 뒤 내용이 맞는 교안")).tag(SlideChoice.automatic)
+                Text(String(localized: "교안 없이")).tag(SlideChoice.none)
                 Divider()
                 ForEach(app.slideNames, id: \.self) { name in
                     Text(String(name.dropLast(4))).tag(SlideChoice.named(name))
@@ -145,14 +140,14 @@ private struct JobRow: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            Label(current.map { "교안 \($0.dropLast(4))" }
-                    ?? (job.slide == .automatic && !app.slideNames.isEmpty ? "교안 자동 · 내용으로 찾음" : "교안 없음"),
+            Label(current.map { String(localized: "교안 \(String($0.dropLast(4)))") }
+                    ?? (job.slide == .automatic && !app.slideNames.isEmpty ? String(localized: "교안 자동 · 내용으로 찾음") : String(localized: "교안 없음")),
                   systemImage: "doc.richtext")
                 .font(.callout)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("이 강의의 낱말 교정에 함께 보여 줄 교안")
+        .help(String(localized: "이 강의의 낱말 교정에 함께 보여 줄 교안"))
     }
 
     @ViewBuilder private var icon: some View {

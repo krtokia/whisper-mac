@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 import WhisperCore
 
@@ -18,20 +19,20 @@ enum JobStatus: Equatable {
 
     var label: String {
         switch self {
-        case .waiting: return "대기"
+        case .waiting: return String(localized: "대기")
         case .model(.downloading(let fraction)):
-            return "모델 받는 중" + (fraction.map { " \(Int($0 * 100))%" } ?? "")
-        case .model(.loading): return "모델 불러오는 중"
-        case .transcribing(let current, let total): return "전사 중 · \(total)구간 중 \(current)번째"
-        case .verifying(let current, let total): return "다시 듣는 중 · \(total)구간 중 \(current)번째"
-        case .correcting(_, 0): return "낱말 교정 준비 중"
-        case .correcting(let done, let total): return "낱말 교정 중 · \(total)조각 중 \(done)개 끝남"
-        case .saving: return "저장 중"
-        case .completed(nil): return "완료"
-        case .completed(.some): return "완료 · 확인 필요"
-        case .failed: return "실패"
-        case .cancelling: return "취소 중"
-        case .cancelled: return "취소됨"
+            return String(localized: "모델 받는 중") + (fraction.map { " \(Int($0 * 100))%" } ?? "")
+        case .model(.loading): return String(localized: "모델 불러오는 중")
+        case .transcribing(let current, let total): return String(localized: "전사 중 · \(total)구간 중 \(current)번째")
+        case .verifying(let current, let total): return String(localized: "다시 듣는 중 · \(total)구간 중 \(current)번째")
+        case .correcting(_, 0): return String(localized: "낱말 교정 준비 중")
+        case .correcting(let done, let total): return String(localized: "낱말 교정 중 · \(total)조각 중 \(done)개 끝남")
+        case .saving: return String(localized: "저장 중")
+        case .completed(nil): return String(localized: "완료")
+        case .completed(.some): return String(localized: "완료 · 확인 필요")
+        case .failed: return String(localized: "실패")
+        case .cancelling: return String(localized: "취소 중")
+        case .cancelled: return String(localized: "취소됨")
         }
     }
 
@@ -107,13 +108,24 @@ struct StorageUsage: Equatable {
     var leftovers: Int64 = 0
 
     static func text(_ bytes: Int64) -> String {
-        bytes == 0 ? "없음" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        bytes == 0 ? String(localized: "없음") : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }
 
 enum StorageKind: String, Identifiable {
     case results, slides, leftovers
     var id: String { rawValue }
+}
+
+/// One phrase as every language of the app writes it, so a note saved in one language is still understood
+/// after the Mac's language changes.
+enum Wording {
+    static func all(_ key: String.LocalizationValue) -> [String] {
+        let bundles = Bundle.main.localizations.compactMap { language in
+            Bundle.main.path(forResource: language, ofType: "lproj").flatMap(Bundle.init(path:))
+        }
+        return Array(Set(bundles.map { String(localized: key, bundle: $0) } + [String(localized: key)]))
+    }
 }
 
 /// How far a result's text was corrected, as the traffic light shown beside it.
@@ -127,10 +139,12 @@ enum CorrectionLevel {
 
     init?(note: String?) {
         guard let note else { return nil }
-        if note.hasPrefix("안 함") { self = .none("교정 안 함") }
-        else if note.hasPrefix("하지 못함") { self = .none("교정하지 못함") }
-        else if note.contains("일부는 하지 못함") { self = .partial("일부만 교정") }
-        else if note.contains("교안 없이") { self = .partial("교안 없이 교정") }
+        func says(_ key: String.LocalizationValue) -> Bool { Wording.all(key).contains { note.contains($0) } }
+        func starts(_ key: String.LocalizationValue) -> Bool { Wording.all(key).contains { note.hasPrefix($0) } }
+        if starts("안 함") { self = .none(String(localized: "교정 안 함")) }
+        else if starts("하지 못함") { self = .none(String(localized: "교정하지 못함")) }
+        else if says("일부는 하지 못함") { self = .partial(String(localized: "일부만 교정")) }
+        else if says("교안 없이 문맥만으로") { self = .partial(String(localized: "교안 없이 교정")) }
         else { self = .full }
     }
 
@@ -254,7 +268,7 @@ final class AppModel: ObservableObject {
         // Slides dropped along with recordings are stored first, so the recordings can be matched to them.
         addSlides(documents)
         guard !audio.isEmpty else {
-            if documents.isEmpty { message = "강의 MP3 나 교안 PDF 를 넣어 주세요." }
+            if documents.isEmpty { message = String(localized: "강의 MP3 나 교안 PDF 를 넣어 주세요.") }
             return !documents.isEmpty
         }
         jobs.append(contentsOf: audio.map { Job(url: $0.standardizedFileURL) })
@@ -327,7 +341,7 @@ final class AppModel: ObservableObject {
         guard !slidesBeingRead.contains(name), !slides.hasText(name) else { return }
         slidesBeingRead.insert(name)
         Task {
-            if await slides.text(of: name) == nil { message = "\(name) 에서 글자를 읽지 못했습니다." }
+            if await slides.text(of: name) == nil { message = String(localized: "\(name) 에서 글자를 읽지 못했습니다.") }
             slidesBeingRead.remove(name)
         }
     }
@@ -371,6 +385,30 @@ final class AppModel: ObservableObject {
         startNext()
     }
 
+    /// True while a lecture is being transcribed or corrected.
+    var isWorking: Bool { jobs.contains { $0.status.isWorking } }
+
+    /// Asks for lectures and slides to add; with `slidesOnly`, slide PDFs alone.
+    func chooseFiles(slidesOnly: Bool = false) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = slidesOnly ? [.pdf] : [.mp3, .pdf]
+        panel.message = slidesOnly ? String(localized: "넣을 교안 PDF 를 고르세요") : String(localized: "전사할 강의 MP3 와 교안 PDF 를 고르세요")
+        panel.prompt = String(localized: "추가")
+        panel.begin { [weak self] response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            Task { @MainActor in
+                if slidesOnly { self?.addSlides(urls) } else { self?.enqueue(urls) }
+            }
+        }
+    }
+
+    func openResultsFolder() {
+        NSWorkspace.shared.open(Self.supportRoot.appendingPathComponent("results", isDirectory: true))
+    }
+
     func clearFinished() {
         jobs.removeAll { $0.status.isFinished }
     }
@@ -378,7 +416,7 @@ final class AppModel: ObservableObject {
     func openResult(for lecture: URL) { openResult(LectureFilename.resultName(for: lecture)) }
 
     func openResult(_ name: String) {
-        if !NSWorkspace.shared.open(resultURL(name)) { message = "결과 파일을 열 수 없습니다." }
+        if !NSWorkspace.shared.open(resultURL(name)) { message = String(localized: "결과 파일을 열 수 없습니다.") }
     }
 
     func revealResults(_ names: Set<String>) {
@@ -471,7 +509,7 @@ final class AppModel: ObservableObject {
                 if !(error is CancellationError) {
                     downloadErrors[model] = error.localizedDescription
                     // A waiting lecture reports the failure itself.
-                    if runningModel != model { message = "모델을 받지 못했습니다: \(error.localizedDescription)" }
+                    if runningModel != model { message = String(localized: "모델을 받지 못했습니다: \(error.localizedDescription)") }
                 }
             }
             downloads[model] = nil
@@ -499,7 +537,7 @@ final class AppModel: ObservableObject {
         while modelStates[model] != .ready {
             try Task.checkCancellation()
             if downloads[model] == nil, !Self.models.has(model) {
-                throw ModelError(message: downloadErrors[model] ?? "모델을 받지 못했습니다.")
+                throw ModelError(message: downloadErrors[model] ?? String(localized: "모델을 받지 못했습니다."))
             }
             try await Task.sleep(for: .milliseconds(300))
         }
@@ -566,14 +604,18 @@ final class AppModel: ObservableObject {
             updateRunning(job.id, status: .saving)
             let note = correctionNote(correction)
             let copyError = try await library.save(
-                output, correction: correction, note: LectureLibrary.notePrefix + note, for: job.url, copyFolder: copyFolder
+                output, correction: correction, note: LectureLibrary.noteLine(note), for: job.url, copyFolder: copyFolder
             )
             let warnings = [
-                correction?.failures.first.map { "낱말 교정을 \(correction?.failedEntirely == true ? "하지 못했습니다" : "일부 하지 못했습니다"): \($0)" },
-                copyError.map { "폴더 복사 실패: \($0)" }
+                correction?.failures.first.map {
+                    correction?.failedEntirely == true
+                        ? String(localized: "낱말 교정을 하지 못해 전사한 그대로 저장했습니다. 설정의 낱말 교정을 확인해 주세요. (\($0))")
+                        : String(localized: "낱말 교정을 일부 하지 못해 그 부분은 전사한 그대로 저장했습니다. 설정의 낱말 교정을 확인해 주세요. (\($0))")
+                },
+                copyError.map { String(localized: "폴더 복사 실패: \($0)") }
             ].compactMap { $0 }
             if correction != nil, let index = jobs.firstIndex(where: { $0.id == job.id }) {
-                jobs[index].outcome = "낱말 교정 " + note
+                jobs[index].outcome = String(localized: "낱말 교정 \(note)")
             }
             setStatus(job.id, .completed(warning: warnings.isEmpty ? nil : warnings.joined(separator: "\n")))
             persistQueue()
@@ -586,14 +628,14 @@ final class AppModel: ObservableObject {
 
     /// How the transcript was corrected, in one line: written at the top of the result and shown in the queue.
     private func correctionNote(_ log: CorrectionLog?) -> String {
-        guard let log else { return "안 함" }
-        if log.failedEntirely { return "하지 못함" }
+        guard let log else { return String(localized: "안 함") }
+        if log.failedEntirely { return String(localized: "하지 못함") }
         let method = CorrectionMethod(rawValue: log.method)?.name ?? log.method
         return [
             method,
-            log.slides.map { "교안 \($0.dropLast(4))" } ?? "교안 없이 문맥만으로",
-            log.applied.isEmpty ? "고칠 곳 없음" : "\(log.applied.count)곳 고침",
-            log.failures.isEmpty ? nil : "일부는 하지 못함"
+            log.slides.map { String(localized: "교안 \(String($0.dropLast(4)))") } ?? String(localized: "교안 없이 문맥만으로"),
+            log.applied.isEmpty ? String(localized: "고칠 곳 없음") : String(localized: "\(log.applied.count)곳 고침"),
+            log.failures.isEmpty ? nil : String(localized: "일부는 하지 못함")
         ].compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -684,7 +726,7 @@ private final class CompletionNotifications: NSObject, UNUserNotificationCenterD
 
     func sendCompletion(for name: String, id: UUID, needsAttention: Bool) {
         let content = UNMutableNotificationContent()
-        content.title = needsAttention ? "전사 완료 · 확인 필요" : "전사 완료"
+        content.title = needsAttention ? String(localized: "전사 완료 · 확인 필요") : String(localized: "전사 완료")
         content.body = name
         content.sound = .default
         center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil)) { _ in }

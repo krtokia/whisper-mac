@@ -31,14 +31,20 @@ actor LectureLibrary {
             guard let handle = try? FileHandle(forReadingFrom: resultsFolder.appendingPathComponent(name)) else { continue }
             defer { try? handle.close() }
             let start = String(decoding: (try? handle.read(upToCount: 400)) ?? Data(), as: UTF8.self)
-            if let line = start.components(separatedBy: .newlines).first, line.hasPrefix(Self.notePrefix) {
-                notes[name] = String(line.dropFirst(Self.notePrefix.count))
+            if let line = start.components(separatedBy: .newlines).first, line.hasPrefix(Self.noteMark),
+               let colon = line.range(of: ": ") {
+                notes[name] = String(line[colon.upperBound...])
             }
         }
         return notes
     }
 
-    static let notePrefix = "※ 낱말 교정: "
+    /// What every note line starts with, whatever language the rest is in.
+    static let noteMark = "※ "
+
+    static func noteLine(_ note: String) -> String {
+        noteMark + String(localized: "낱말 교정: \(note)")
+    }
 
     func glossaryCourses() throws -> [String] {
         try names(in: glossaryFolder, extension: "txt").map { String($0.dropLast(4)) }
@@ -100,30 +106,10 @@ actor LectureLibrary {
     }
 
     func export(_ selection: Set<String>, to destination: URL) throws {
-        let scratch = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let contents = scratch.appendingPathComponent("files", isDirectory: true)
-        try files.createDirectory(at: contents, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: scratch) }
-
-        for name in selection.sorted() {
-            try files.copyItem(at: resultsFolder.appendingPathComponent(name),
-                               to: contents.appendingPathComponent(name))
+        let entries = try selection.sorted().map { name in
+            (name: name, contents: try Data(contentsOf: resultsFolder.appendingPathComponent(name)))
         }
-
-        let archive = scratch.appendingPathComponent("archive.zip")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        process.arguments = ["-c", "-k", "--norsrc", contents.path, archive.path]
-        let stderr = Pipe()
-        process.standardError = stderr
-        try process.run()
-        let data = stderr.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw LibraryError.archive(String(decoding: data, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        try Data(contentsOf: archive).write(to: destination, options: .atomic)
+        try ZipArchive.data(for: entries).write(to: destination, options: .atomic)
     }
 
     func delete(_ selection: Set<String>?) throws {
@@ -192,8 +178,8 @@ private enum LibraryError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidCourse: return "과목 이름을 확인해 주세요."
-        case .archive(let message): return message.isEmpty ? "ZIP 파일을 만들 수 없습니다." : message
+        case .invalidCourse: return String(localized: "과목 이름을 확인해 주세요.")
+        case .archive(let message): return message.isEmpty ? String(localized: "ZIP 파일을 만들 수 없습니다.") : message
         }
     }
 }

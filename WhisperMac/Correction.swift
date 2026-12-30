@@ -16,7 +16,7 @@ enum CorrectionMethod: String, CaseIterable, Identifiable {
 
     var name: String {
         switch self {
-        case .off: return "끔"
+        case .off: return String(localized: "끔")
         case .claudeAPI: return "Claude API"
         case .openAIAPI: return "ChatGPT API"
         case .claudeCLI: return "Claude Code"
@@ -26,10 +26,10 @@ enum CorrectionMethod: String, CaseIterable, Identifiable {
 
     var note: String {
         switch self {
-        case .off: return "전사한 그대로 저장"
-        case .claudeAPI, .openAIAPI: return "API 키로 사용 · 쓴 만큼 요금"
-        case .claudeCLI: return "이 맥에 설치된 claude 명령 · 구독으로 사용"
-        case .codexCLI: return "이 맥에 설치된 codex 명령 · 구독으로 사용"
+        case .off: return String(localized: "전사한 그대로 저장")
+        case .claudeAPI, .openAIAPI: return String(localized: "API 키로 사용 · 쓴 만큼 요금")
+        case .claudeCLI: return String(localized: "이 맥에 설치된 claude 명령 · 구독으로 사용")
+        case .codexCLI: return String(localized: "이 맥에 설치된 codex 명령 · 구독으로 사용")
         }
     }
 
@@ -37,12 +37,12 @@ enum CorrectionMethod: String, CaseIterable, Identifiable {
     var suggestedModels: [(id: String, label: String)] {
         switch self {
         case .claudeAPI:
-            return [("claude-haiku-5-5", "claude-haiku-5-5 · 가장 쌈, 기본"), ("claude-sonnet-5-5", "claude-sonnet-5-5"),
-                    ("claude-opus-5-5", "claude-opus-5-5 · 가장 많이 고침")]
+            return [("claude-haiku-5-5", String(localized: "claude-haiku-5-5 · 가장 쌈, 기본")), ("claude-sonnet-5-5", "claude-sonnet-5-5"),
+                    ("claude-opus-5-5", String(localized: "claude-opus-5-5 · 가장 많이 고침"))]
         case .openAIAPI:
-            return [("gpt-6.2-sol", "gpt-6.2-sol · 기본"), ("gpt-6-luna", "gpt-6-luna")]
+            return [("gpt-6.2-sol", String(localized: "gpt-6.2-sol · 기본")), ("gpt-6-luna", "gpt-6-luna")]
         case .claudeCLI:
-            return [("haiku", "haiku · 기본"), ("sonnet", "sonnet"), ("opus", "opus")]
+            return [("haiku", String(localized: "haiku · 기본")), ("sonnet", "sonnet"), ("opus", "opus")]
         case .off, .codexCLI:
             return []
         }
@@ -101,11 +101,11 @@ enum BackendError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missingKey: return "API 키가 없습니다."
-        case .missingCommand(let name): return "\(name) 명령을 찾을 수 없습니다."
+        case .missingKey: return String(localized: "API 키가 없습니다.")
+        case .missingCommand(let name): return String(localized: "\(name) 명령을 찾을 수 없습니다.")
         case .service(let message): return message
-        case .refused: return "서비스가 요청을 거절했습니다."
-        case .command(let message): return message.isEmpty ? "명령이 실패했습니다." : message
+        case .refused: return String(localized: "서비스가 요청을 거절했습니다.")
+        case .command(let message): return message.isEmpty ? String(localized: "명령이 실패했습니다.") : message
         }
     }
 }
@@ -140,7 +140,7 @@ enum CorrectionBackends {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             let message = (object["error"] as? [String: Any])?["message"] as? String
-            throw BackendError.service(message ?? "요청이 실패했습니다 (\(status)).")
+            throw BackendError.service(message ?? String(localized: "요청이 실패했습니다 (\(status))."))
         }
         return object
     }
