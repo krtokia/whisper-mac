@@ -9,8 +9,8 @@ GitHub에서 `argmaxinc/WhisperKit`의 최신 정식 릴리스를 조회해 이�
 | 평균 로그 확률 | `TranscriptionSegment.avgLogprob: Float`가 있습니다. 디코딩 결과의 값을 세그먼트에 전달합니다. |
 | 압축비 | `TranscriptionSegment.compressionRatio: Float`가 있습니다. 디코딩 결과의 값을 세그먼트에 전달합니다. |
 | 무음 확률 | `TranscriptionSegment.noSpeechProb: Float`가 있지만 `TextDecoder`가 상수 0을 반환합니다. 앱은 품질 분석에서 미수집 값으로 취급하며, 내장 무음 점수 필터를 끕니다. Core는 값을 제공하는 디코더의 무음 점수를 계산할 수 있습니다. SDK가 계산을 지원하면 매핑할 TODO를 두었습니다. |
-| 단어 타이밍 | `DecodingOptions.wordTimestamps`를 켜고 `TranscriptionSegment.words: [WordTiming]?`의 `word`, `start`, `end`를 사용합니다. |
-| 경계·점수 | 두 번째 창부터 창 시작 20초 미만의 세그먼트에 경계 플래그를 붙입니다. 점수 계산식은 유지하고 반복 플래그만 있을 때 재전사를 건너뜁니다. 기본에 본문이 있으면 빈 후보로 교체하지 않습니다. 최종 결과는 세그먼트의 시간 중간점으로 창의 소유 구간을 적용합니다. |
+| 단어 타이밍 | `DecodingOptions.wordTimestamps`와 `TranscriptionSegment.words: [WordTiming]?`가 있지만 앱은 끕니다. `promptTokens`를 함께 주면 앞쪽 낱말이 길이 0으로 몰리고 세그먼트 끝 시각도 실제보다 앞당겨집니다(M4 Pro, v1.1.1에서 프롬프트 없이는 정상). 용어집 프롬프트가 항상 들어가므로 쓸 수 없습니다. 세그먼트 시각은 VAD 청크 시각이고, 창 경계에서 겹친 말은 WhisperCore가 앞 창의 끝 글과 비교해 잘라냅니다. |
+| 경계·점수 | 두 번째 창부터 창 시작 20초 미만의 세그먼트에 경계 플래그를 붙입니다. 점수 계산식은 유지하고 반복 플래그만 있을 때 재전사를 건너뜁니다. 기본에 본문이 있으면 빈 후보로 교체하지 않습니다. 최종 결과는 앞 창에서 남긴 글이 끝난 시각부터 이어 붙이고, 그 시각에 걸친 세그먼트는 앞 창의 끝 글과 겹치는 첫머리만 뺍니다. |
 
 [세그먼트 선언](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/Models.swift#L574), [품질 필드 매핑](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/Text/SegmentSeeker.swift#L122), [무음 확률의 상수 값](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/TextDecoder.swift#L821)
 
@@ -25,7 +25,7 @@ GitHub에서 `argmaxinc/WhisperKit`의 최신 정식 릴리스를 조회해 이�
 | Beam / best-of | 해당 옵션이 없습니다. `topK: 8` 또는 `10`으로 양의 온도에서 토큰 샘플링 범위를 조절합니다. 온도 0에서는 greedy가 사용됩니다. 실제 beam과 best-of 연동은 TODO입니다. |
 | VAD·700ms 무음 | `EnergyVAD`와 `VADAudioChunker`를 사용합니다. VAD는 조용한 지점에서 청크 경계를 잡으며, 정확히 0인 청크는 건너뜁니다. (a)는 VAD가 찾은 무음 중 700ms 미만을 발화로 표시해 그 지점에서 분할할 가능성을 없앱니다. Faster Whisper의 무음 구간 삭제 설정에 해당하는 필드는 없습니다. SDK 청크 일괄 전사가 청크 오류를 로그로만 남길 수 있어 앱은 청크별로 전사하고 오류를 받습니다. |
 | 4·5단어 반복 금지 | 단어 n-gram 금지 옵션이 없습니다. SDK의 압축비 기반 온도 fallback과 WhisperCore의 반복 밀도·후보 점수를 사용합니다. 단어 반복 제한 연동은 TODO입니다. |
-| 모델과 다운로드 | `WhisperKit.download(variant:downloadBase:progressCallback:)`가 반환한 URL을 `WhisperKitConfig(modelFolder:tokenizerFolder:verbose:prewarm:load:download:)`에 전달합니다. Hugging Face의 `openai_whisper-large-v3_turbo`와 `openai_whisper-large-v3` 이름으로 다운로드합니다. 다른 모델로 추가 재전사는 설정 자리만 제공합니다. |
+| 모델과 다운로드 | `WhisperKit.download(variant:downloadBase:progressCallback:)`가 반환한 URL을 `WhisperKitConfig(modelFolder:tokenizerFolder:verbose:prewarm:load:download:)`에 전달합니다. Hugging Face의 `openai_whisper-large-v3-v20240930`(OpenAI large-v3-turbo)과 `openai_whisper-large-v3` 이름으로 다운로드합니다. 이름이 비슷한 `openai_whisper-large-v3_turbo`는 large-v3 전체 디코더를 쓰는 다른 모델입니다. 다른 모델로 추가 재전사는 설정 자리만 제공합니다. |
 
 [DecodingOptions](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/Configurations.swift#L162), [프롬프트 토큰 한도](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/TextDecoder.swift#L198), [온도와 샘플링](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/Text/TokenSampler.swift), [구간 로딩](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/Audio/AudioProcessor.swift#L342), [VAD 청크 처리](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/Audio/AudioChunker.swift), [모델 다운로드·전사 공개 API](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/WhisperKit.swift), [모델 저장소](https://huggingface.co/argmaxinc/whisperkit-coreml/tree/main)
 

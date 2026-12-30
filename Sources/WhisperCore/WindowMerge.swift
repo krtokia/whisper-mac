@@ -3,9 +3,11 @@ import Foundation
 enum WindowMerge {
     /// Segments this window contributes. `coveredUntil` is where the transcript kept from earlier windows ends;
     /// when given, the window starts there instead of at its fixed owned start, so speech the previous window
-    /// dropped at the boundary is not lost. A segment that straddles that point keeps only its later words.
+    /// dropped at the boundary is not lost. A segment that straddles that point keeps only its later words, or,
+    /// without word timings, its text minus the opening that repeats `previousText` (the kept transcript's end).
     static func ownedSegments(
-        _ segments: [TranscriptSegment], by window: LectureWindow, after coveredUntil: Double? = nil
+        _ segments: [TranscriptSegment], by window: LectureWindow, after coveredUntil: Double? = nil,
+        previousText: String = ""
     ) -> [TranscriptSegment] {
         let lower = coveredUntil ?? window.ownedStart
         return segments.compactMap { segment in
@@ -13,11 +15,36 @@ enum WindowMerge {
             guard midpoint < window.ownedEnd || (window.ownedEnd == window.end && midpoint == window.end) else {
                 return nil
             }
-            if coveredUntil != nil, segment.start < lower, lower < segment.end, !segment.words.isEmpty {
-                return segment.keepingWords(from: lower)
+            if coveredUntil != nil, segment.start < lower, lower < segment.end {
+                if !segment.words.isEmpty { return segment.keepingWords(from: lower) }
+                // No timings to cut by, and the segment runs past the covered time: keep it rather than lose speech.
+                return segment.droppingRepeatedStart(of: previousText, from: lower)
             }
             return midpoint >= lower ? segment : nil
         }
+    }
+
+    /// How many leading characters of `text` repeat the end of `previous`, comparing letters and digits only.
+    /// The two windows may spell the shared speech slightly differently, so the match is by similarity, anchored
+    /// on the last few characters so it cannot run past the repeated part.
+    static func repeatedPrefixLength(of text: String, after previous: String) -> Int {
+        let tail = Array(normalized(previous).suffix(400))
+        var head: [Character] = []
+        var lengths: [Int] = []  // lengths[i]: characters of `text` consumed once head has i + 1 entries
+        for (offset, character) in text.enumerated() {
+            for letter in normalized(String(character)) {
+                head.append(letter)
+                lengths.append(offset + 1)
+            }
+        }
+        let anchor = 3
+        guard tail.count >= anchor, head.count >= anchor else { return 0 }
+        for count in stride(from: min(tail.count, head.count), through: anchor, by: -1) {
+            guard head[(count - anchor)..<count].elementsEqual(tail.suffix(anchor)),
+                  similar(Array(tail.suffix(count)), Array(head.prefix(count))) else { continue }
+            return lengths[count - 1]
+        }
+        return 0
     }
 
     static func removingDuplicates(

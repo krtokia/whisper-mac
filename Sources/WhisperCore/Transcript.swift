@@ -100,6 +100,17 @@ public struct TranscriptSegment: Codable, Equatable, Sendable {
         return TranscriptSegment(start: first.start, end: end, text: joined, avgLogprob: avgLogprob,
                                  compressionRatio: compressionRatio, noSpeechProb: noSpeechProb, words: kept)
     }
+
+    /// The segment without the opening text that repeats the end of `previous`, starting at `time`;
+    /// nil if nothing else remains. Used when there are no word timings to cut by.
+    func droppingRepeatedStart(of previous: String, from time: Double) -> TranscriptSegment? {
+        let repeated = WindowMerge.repeatedPrefixLength(of: text, after: previous)
+        guard repeated > 0 else { return self }
+        let rest = text.dropFirst(repeated).drop { !$0.isLetter && !$0.isNumber }
+        guard !rest.isEmpty else { return nil }
+        return TranscriptSegment(start: max(start, time), end: end, text: String(rest), avgLogprob: avgLogprob,
+                                 compressionRatio: compressionRatio, noSpeechProb: noSpeechProb)
+    }
 }
 
 public enum TranscriptFormat {

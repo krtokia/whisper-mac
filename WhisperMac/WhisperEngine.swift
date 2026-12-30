@@ -11,7 +11,7 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
 
     var variant: String {
         switch self {
-        case .turbo: return "openai_whisper-large-v3_turbo"
+        case .turbo: return "openai_whisper-large-v3-v20240930"
         case .large: return "openai_whisper-large-v3"
         }
     }
@@ -52,7 +52,7 @@ actor WhisperEngine: LectureDecoder {
         try FileManager.default.createDirectory(at: modelCache, withIntermediateDirectories: true)
 
         // The marker stores the path returned by the SDK only after a successful load.
-        let marker = modelCache.appendingPathComponent(model.rawValue + ".path")
+        let marker = modelCache.appendingPathComponent(model.variant + ".path")
         let readyPath = try? String(contentsOf: marker, encoding: .utf8)
         var folder = readyPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         if let cached = folder, !FileManager.default.fileExists(atPath: cached.path) {
@@ -149,7 +149,7 @@ actor WhisperEngine: LectureDecoder {
                 topK: profile.bestOf,
                 detectLanguage: false,
                 skipSpecialTokens: true,
-                wordTimestamps: true,
+                wordTimestamps: false,
                 windowClipTime: 0,
                 promptTokens: prompt.isEmpty ? nil : prompt,
                 compressionRatioThreshold: Float(LectureConfiguration.compressionThreshold),

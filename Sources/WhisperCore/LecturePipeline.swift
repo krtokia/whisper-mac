@@ -143,7 +143,10 @@ public struct LecturePipeline: Sendable {
             let candidates = [baseline] + retries
             // Continue from where the kept transcript actually ends, since the two windows cut segments differently.
             let coveredUntil = window.index == 0 ? nil : transcript.map(\.end).max() ?? window.start
-            let owned = WindowMerge.ownedSegments(selected.segments, by: window, after: coveredUntil)
+            let owned = WindowMerge.ownedSegments(
+                selected.segments, by: window, after: coveredUntil,
+                previousText: transcript.suffix(4).map(\.text).joined(separator: " ")
+            )
             let unique = WindowMerge.removingDuplicates(owned, after: previous, windowStart: window.start)
             let processed = try await postProcessor.process(
                 audioURL: audioURL, window: window, selected: unique, candidates: candidates

@@ -117,10 +117,56 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(kept.first?.start, 474.5)
         XCTAssertEqual(kept.first?.avgLogprob, -0.4)
         XCTAssertEqual(kept.first?.words.count, 2)
-        // Entirely before the covered time: dropped. Without word timings: decided by the midpoint.
+        // Entirely before the covered time: dropped.
         XCTAssertEqual(WindowMerge.ownedSegments([straddling], by: window, after: 476), [])
-        XCTAssertEqual(WindowMerge.ownedSegments([segment(470, 476, "낱말 없음")], by: window, after: 474), [])
-        XCTAssertEqual(WindowMerge.ownedSegments([segment(470, 476, "낱말 없음")], by: window, after: 472).count, 1)
+        XCTAssertEqual(WindowMerge.ownedSegments([segment(470, 474, "낱말 없음")], by: window, after: 474), [])
+    }
+
+    func testOwnershipWithoutWordTimingsDropsOnlyTheRepeatedOpening() throws {
+        let window = try WindowPlanner.plan(duration: 960)[1]
+        let previous = "여기서 중요한 것은 숫자보다 흐름입니다. 113번 문장입니다."
+        let straddling = segment(462, 489, "113번 문장입니다. 소비자 행동은 지난 시간에 배운 내용과 이어집니다.", log: -0.2)
+        let kept = WindowMerge.ownedSegments([straddling], by: window, after: 480, previousText: previous)
+        XCTAssertEqual(kept.map(\.text), ["소비자 행동은 지난 시간에 배운 내용과 이어집니다."])
+        XCTAssertEqual(kept.first?.start, 480)
+        XCTAssertEqual(kept.first?.end, 489)
+        XCTAssertEqual(kept.first?.avgLogprob, -0.2)
+
+        // Mostly before the covered time, but its end is new speech: the midpoint must not drop it.
+        let mostlyCovered = segment(462, 484, "흐름입니다. 113번 문장입니다. 소비자 행동은 이어집니다.")
+        XCTAssertEqual(
+            WindowMerge.ownedSegments([mostlyCovered], by: window, after: 480, previousText: previous).map(\.text),
+            ["소비자 행동은 이어집니다."]
+        )
+        // The two windows spelled the shared speech differently.
+        let respelled = segment(462, 489, "이 부분은 칠판에 그림으로 정리하겠습니다. 백십삼 번 문장입니다. 소비자 행동은 이어집니다.")
+        XCTAssertEqual(
+            WindowMerge.ownedSegments([respelled], by: window, after: 480,
+                                      previousText: "이 부분은 칠판의 그림으로 정리하겠습니다. 113번 문장입니다.").map(\.text),
+            [respelled.text]
+        )
+        XCTAssertEqual(
+            WindowMerge.ownedSegments([respelled], by: window, after: 480,
+                                      previousText: "이 부분은 칠판의 그림으로 정리하겠습니다. 백십삼번 문장입니다.").map(\.text),
+            ["소비자 행동은 이어집니다."]
+        )
+        // Nothing but the repeat: dropped. No recognisable repeat: kept whole rather than lost.
+        XCTAssertEqual(
+            WindowMerge.ownedSegments([segment(478, 481, " 113번 문장입니다.")], by: window, after: 480, previousText: previous),
+            []
+        )
+        let unrelated = segment(470, 484, "전혀 다른 말로 시작하는 문장입니다. 소비자 행동은 이어집니다.")
+        XCTAssertEqual(WindowMerge.ownedSegments([unrelated], by: window, after: 480, previousText: previous), [unrelated])
+        XCTAssertEqual(WindowMerge.ownedSegments([unrelated], by: window, after: 480), [unrelated])
+    }
+
+    func testRepeatedOpeningDoesNotRunPastTheSharedSpeech() {
+        // The sentence ending recurs right after the repeat; only the true repeat may go.
+        let previous = "작년 통계를 보면 차이가 분명하게 드러납니다. 다음 주 과제와도 연결되는 내용입니다"
+        let text = "다음 주 과제와도 연결되는 내용입니다. 중요한 내용입니다. 질문이 있으면 해주세요."
+        let length = WindowMerge.repeatedPrefixLength(of: text, after: previous)
+        XCTAssertEqual(String(text.dropFirst(length)), ". 중요한 내용입니다. 질문이 있으면 해주세요.")
+        XCTAssertEqual(WindowMerge.repeatedPrefixLength(of: "새로운 문장입니다.", after: ""), 0)
     }
 
     func testBoundaryDuplicateUsesSimilarityAndOverlapOnBothSides() {
