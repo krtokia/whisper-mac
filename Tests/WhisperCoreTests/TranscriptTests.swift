@@ -152,6 +152,13 @@ final class TranscriptTests: XCTestCase {
                                       previousText: "그렇게 되면 나는 배가 고파서 떡볶이를 사 먹고 포만감을 느끼겠죠.").map(\.text),
             ["내가 또 먹고 싶은 걸 먹는 거니까"]
         )
+        // The kept transcript ends with a word the repeat lacks.
+        let trailing = segment(476, 489, "아니면 서비스를 해준다든가 이러면 뭐예요? 감동이 되는 거잖아요. 그러니까 우리가 기대했던 것에 못 미치면")
+        XCTAssertEqual(
+            WindowMerge.ownedSegments([trailing], by: window, after: 480,
+                                      previousText: "아니면 서비스를 해준다든가 이러면 뭐예요? 감동이 되는 거잖아요, 그렇죠?").map(\.text),
+            ["그러니까 우리가 기대했던 것에 못 미치면"]
+        )
         // Nothing but the repeat: dropped. No recognisable repeat: kept whole rather than lost.
         XCTAssertEqual(
             WindowMerge.ownedSegments([segment(478, 481, " 113번 문장입니다.")], by: window, after: 480, previousText: previous),

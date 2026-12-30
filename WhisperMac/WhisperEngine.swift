@@ -16,6 +16,12 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The Silero model whisper.cpp uses to leave out stretches without speech, where Whisper invents text.
+private enum SpeechDetector {
+    static let fileName = "ggml-silero-v6.2.0.bin"
+    static let downloadURL = URL(string: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/\(fileName)")!
+}
+
 enum ModelPreparation: Equatable, Sendable {
     case downloading(Double?)
     case loading
@@ -66,6 +72,10 @@ actor WhisperEngine: LectureDecoder {
             await stage(.downloading(nil))
             // The file only gets its final name once it has arrived whole.
             try await ModelDownload.fetch(model.downloadURL, to: file, progress: downloadProgress)
+        }
+        let detector = modelCache.appendingPathComponent(SpeechDetector.fileName)
+        if !FileManager.default.fileExists(atPath: detector.path) {
+            try await ModelDownload.fetch(SpeechDetector.downloadURL, to: detector, progress: { _ in })
         }
         try Task.checkCancellation()
 
@@ -121,6 +131,11 @@ actor WhisperEngine: LectureDecoder {
         parameters.no_speech_thold = Float(LectureConfiguration.silenceProbabilityThreshold)
         parameters.greedy.best_of = Int32(profile.bestOf)
         parameters.beam_search.beam_size = Int32(profile.beamSize)
+        parameters.vad = true
+        if let minimumSilence = profile.minimumSilence {
+            parameters.vad_params.min_silence_duration_ms = Int32((minimumSilence * 1_000).rounded())
+        }
+        let detector = modelCache.appendingPathComponent(SpeechDetector.fileName).path
 
         // The glossary is repeated for every 30 seconds; without one, the previous window's ending opens this one.
         let glossaryPrompt = Self.glossaryPrompt(glossary, context: context)
@@ -137,9 +152,12 @@ actor WhisperEngine: LectureDecoder {
         let status = await withTaskCancellationHandler {
             LectureConfiguration.language.withCString { language in
                 prompt.withCString { prompt in
-                    parameters.language = language
-                    parameters.initial_prompt = prompt
-                    return whisper_full(context, parameters, samples, Int32(samples.count))
+                    detector.withCString { detector in
+                        parameters.language = language
+                        parameters.initial_prompt = prompt
+                        parameters.vad_model_path = detector
+                        return whisper_full(context, parameters, samples, Int32(samples.count))
+                    }
                 }
             }
         } onCancel: {

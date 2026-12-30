@@ -25,28 +25,40 @@ enum WindowMerge {
     }
 
     /// How many leading characters of `text` repeat the end of `previous`, comparing letters and digits only.
-    /// The two windows may spell the shared speech slightly differently, so the match is by similarity, anchored
-    /// on the last few characters so it cannot run past the repeated part.
+    /// The two windows rarely write the shared speech identically, so this lines the two up by their common
+    /// runs: the repeat ends where the last run ends, provided the opening up to there is mostly shared and
+    /// little of `previous` is left after it.
     static func repeatedPrefixLength(of text: String, after previous: String) -> Int {
         let tail = Array(normalized(previous).suffix(400))
         var head: [Character] = []
         var lengths: [Int] = []  // lengths[i]: characters of `text` consumed once head has i + 1 entries
-        for (offset, character) in text.enumerated() {
+        for (offset, character) in text.enumerated() where head.count < 400 {
             for letter in normalized(String(character)) {
                 head.append(letter)
                 lengths.append(offset + 1)
             }
         }
-        let anchor = 3
-        guard tail.count >= anchor, head.count >= anchor else { return 0 }
-        // A longer cut that runs past the repeat still looks fairly alike, so take the closest match, not the longest.
-        var best = (count: 0, ratio: 0.0)
-        for count in stride(from: min(tail.count, head.count), through: anchor, by: -1) {
-            guard head[(count - anchor)..<count].elementsEqual(tail.suffix(anchor)) else { continue }
-            let ratio = similarity(Array(tail.suffix(count)), Array(head.prefix(count)))
-            if ratio >= LectureConfiguration.overlapSimilarity, ratio > best.ratio { best = (count, ratio) }
+        let runs = matchingBlocks(tail, head).filter { $0.length >= 3 }.sorted { $0.right < $1.right }
+        var shared = 0
+        var repeated = 0
+        for run in runs {
+            shared += run.length
+            let cut = run.right + run.length
+            let unmatchedTail = tail.count - (run.left + run.length)
+            if shared >= 6, Double(shared) / Double(cut) >= LectureConfiguration.overlapSimilarity,
+               unmatchedTail <= max(10, cut / 5) {
+                repeated = cut
+            }
         }
-        return best.count == 0 ? 0 : lengths[best.count - 1]
+        guard repeated > 0 else { return 0 }
+        // A run can reach a letter into the next word; a cut inside a word goes back to where the word starts.
+        let characters = Array(text)
+        var length = lengths[repeated - 1]
+        func inWord(_ index: Int) -> Bool { characters[index].isLetter || characters[index].isNumber }
+        if length < characters.count, inWord(length) {
+            while length > 0, inWord(length - 1) { length -= 1 }
+        }
+        return length
     }
 
     static func removingDuplicates(
@@ -75,13 +87,20 @@ enum WindowMerge {
         return similarity(left, right) >= threshold
     }
 
-    /// Share of characters the two have in common, 0...1, counted as in SequenceMatcher:
-    /// successive longest contiguous matches.
+    /// Share of characters the two have in common, 0...1, as in SequenceMatcher.
     private static func similarity(_ left: [Character], _ right: [Character]) -> Double {
         guard !left.isEmpty, !right.isEmpty else { return 0 }
-        let total = Double(left.count + right.count)
+        let matches = matchingBlocks(left, right).reduce(0) { $0 + $1.length }
+        return 2 * Double(matches) / Double(left.count + right.count)
+    }
+
+    /// Common runs of the two in the same order, found as successive longest contiguous matches.
+    private static func matchingBlocks(
+        _ left: [Character], _ right: [Character]
+    ) -> [(left: Int, right: Int, length: Int)] {
+        guard !left.isEmpty, !right.isEmpty else { return [] }
+        var blocks: [(left: Int, right: Int, length: Int)] = []
         var ranges = [(left.indices, right.indices)]
-        var matches = 0
         while let (leftRange, rightRange) = ranges.popLast() {
             var best = (left: leftRange.lowerBound, right: rightRange.lowerBound, length: 0)
             var previousRow = Array(repeating: 0, count: rightRange.count + 1)
@@ -97,7 +116,7 @@ enum WindowMerge {
                 swap(&previousRow, &row)
             }
             guard best.length > 0 else { continue }
-            matches += best.length
+            blocks.append(best)
             if leftRange.lowerBound < best.left, rightRange.lowerBound < best.right {
                 ranges.append((leftRange.lowerBound..<best.left, rightRange.lowerBound..<best.right))
             }
@@ -107,6 +126,6 @@ enum WindowMerge {
                 ranges.append((leftEnd..<leftRange.upperBound, rightEnd..<rightRange.upperBound))
             }
         }
-        return 2 * Double(matches) / total
+        return blocks
     }
 }
