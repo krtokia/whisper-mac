@@ -12,6 +12,8 @@ struct WhisperMacApp: App {
                     .tabItem { Label("대기열", systemImage: "waveform") }
                 ResultsView(app: app)
                     .tabItem { Label("결과", systemImage: "doc.text") }
+                CorrectionView(app: app)
+                    .tabItem { Label("교정", systemImage: "text.badge.checkmark") }
                 PreferencesView(app: app)
                     .tabItem { Label("설정", systemImage: "gearshape") }
             }

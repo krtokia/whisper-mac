@@ -10,6 +10,14 @@ public enum LectureFilename {
         return String(name[..<suffix.lowerBound])
     }
 
+    /// Course name, week and lecture number of a recording named "<과목>_<NN>주차_<N>강.mp3".
+    public static func parts(in url: URL) -> (course: String, week: Int, lecture: Int)? {
+        guard let course = course(in: url) else { return nil }
+        let name = url.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping
+        let numbers = name.dropFirst(course.count).split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        return numbers.count == 2 ? (course, numbers[0], numbers[1]) : nil
+    }
+
     public static func resultName(for url: URL) -> String {
         url.deletingPathExtension().lastPathComponent + ".txt"
     }

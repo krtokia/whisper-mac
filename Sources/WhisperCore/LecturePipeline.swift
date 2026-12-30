@@ -87,6 +87,10 @@ public struct LectureOutput: Sendable {
     public let segments: [TranscriptSegment]
     public let baselineSegments: [TranscriptSegment]
     public let windows: [WindowReport]
+
+    public func replacingSegments(_ segments: [TranscriptSegment]) -> Self {
+        Self(segments: segments, baselineSegments: baselineSegments, windows: windows)
+    }
 }
 
 public enum LectureProgress: Sendable, Equatable {

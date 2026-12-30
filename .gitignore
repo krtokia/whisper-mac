@@ -16,3 +16,4 @@ xcuserdata/
 *.mlmodelc/
 *.mlpackage/
 Packages/WhisperCpp/whisper.xcframework/
+ai-api-key.txt

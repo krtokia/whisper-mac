@@ -8,8 +8,9 @@ enum JobStatus: Equatable {
     case model(ModelPreparation)
     case transcribing(Int, Int)
     case verifying(Int, Int)
+    case correcting(Int, Int)
     case saving
-    case completed(copyError: String?)
+    case completed(warning: String?)
     case failed(String)
     case cancelling
     case cancelled
@@ -21,9 +22,10 @@ enum JobStatus: Equatable {
         case .model(.loading): return "모델 준비 중 · 로딩"
         case .transcribing(let current, let total): return "전사 중 (창 \(current)/\(total))"
         case .verifying(let current, let total): return "재검증 중 (창 \(current)/\(total))"
+        case .correcting(let done, let total): return "낱말 교정 중 (\(done)/\(total))"
         case .saving: return "저장 중"
         case .completed(nil): return "완료"
-        case .completed(.some): return "완료 · 폴더 복사 실패"
+        case .completed(.some): return "완료 · 확인 필요"
         case .failed: return "실패"
         case .cancelling: return "취소 중"
         case .cancelled: return "취소됨"
@@ -39,14 +41,14 @@ enum JobStatus: Equatable {
 
     var canCancel: Bool {
         switch self {
-        case .waiting, .model, .transcribing, .verifying: return true
+        case .waiting, .model, .transcribing, .verifying, .correcting: return true
         default: return false
         }
     }
 
     var shouldRestore: Bool {
         switch self {
-        case .waiting, .model, .transcribing, .verifying, .saving: return true
+        case .waiting, .model, .transcribing, .verifying, .correcting, .saving: return true
         default: return false
         }
     }
@@ -72,6 +74,18 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(copyFolder, forKey: Self.copyKey) }
     }
 
+    @Published var correctionMethod: CorrectionMethod {
+        didSet { defaults.set(correctionMethod.rawValue, forKey: Self.correctionKey) }
+    }
+    @Published var slidesFolder: URL? {
+        didSet { defaults.set(slidesFolder, forKey: Self.slidesKey) }
+    }
+
+    private static let correctionKey = "correctionMethod"
+    private static let correctionModelKey = "correctionModel."
+    private static let slidesKey = "slidesFolderURL"
+    private let keys = KeyStore(url: AppModel.supportRoot.appendingPathComponent("keys.json"))
+    private let slides = SlideLibrary(cache: AppModel.supportRoot.appendingPathComponent("slides", isDirectory: true))
     private static let queueKey = "pendingLectureURLs"
     private static let modelKey = "speechModel"
     private static let copyKey = "copyFolderURL"
@@ -87,6 +101,8 @@ final class AppModel: ObservableObject {
     init() {
         model = defaults.string(forKey: Self.modelKey).flatMap(SpeechModel.init(rawValue:)) ?? .turbo
         copyFolder = defaults.url(forKey: Self.copyKey)
+        correctionMethod = defaults.string(forKey: Self.correctionKey).flatMap(CorrectionMethod.init(rawValue:)) ?? .off
+        slidesFolder = defaults.url(forKey: Self.slidesKey)
         if let pending = defaults.data(forKey: Self.queueKey),
            let urls = try? JSONDecoder().decode([URL].self, from: pending) {
             jobs = urls.map { Job(url: $0) }
@@ -169,6 +185,24 @@ final class AppModel: ObservableObject {
         glossaryCourses = try await library.glossaryCourses()
     }
 
+    func correctionModel(for method: CorrectionMethod) -> String {
+        defaults.string(forKey: Self.correctionModelKey + method.rawValue) ?? ""
+    }
+
+    func setCorrectionModel(_ model: String, for method: CorrectionMethod) {
+        objectWillChange.send()
+        defaults.set(model, forKey: Self.correctionModelKey + method.rawValue)
+    }
+
+    func correctionKey(for method: CorrectionMethod) -> String {
+        keys.key(for: method)
+    }
+
+    func setCorrectionKey(_ key: String, for method: CorrectionMethod) {
+        do { try keys.save(key, for: method) }
+        catch { message = error.localizedDescription }
+    }
+
     private func startNext() {
         guard activated, activeJob == nil,
               let index = jobs.firstIndex(where: { $0.status == .waiting }) else { return }
@@ -212,7 +246,7 @@ final class AppModel: ObservableObject {
                     self.updateRunning(job.id, status: .model(.downloading(fraction)))
                 }
             })
-            let output = try await LecturePipeline(decoder: engine).run(
+            var output = try await LecturePipeline(decoder: engine).run(
                 audioURL: job.url, duration: duration, glossary: glossary
             ) { [weak self] progress in
                 switch progress {
@@ -224,15 +258,48 @@ final class AppModel: ObservableObject {
             }
 
             try Task.checkCancellation()
+            let correction = try await correct(&output, job: job, glossary: glossary)
+
+            try Task.checkCancellation()
             updateRunning(job.id, status: .saving)
-            let copyError = try await library.save(output, for: job.url, copyFolder: copyFolder)
-            setStatus(job.id, .completed(copyError: copyError))
+            let copyError = try await library.save(output, correction: correction, for: job.url, copyFolder: copyFolder)
+            let warnings = [
+                correction?.failures.first.map { "낱말 교정을 \(correction?.failedEntirely == true ? "하지 못했습니다" : "일부 하지 못했습니다"): \($0)" },
+                copyError.map { "폴더 복사 실패: \($0)" }
+            ].compactMap { $0 }
+            setStatus(job.id, .completed(warning: warnings.isEmpty ? nil : warnings.joined(separator: "\n")))
             persistQueue()
             await refreshResults()
-            notifications.sendCompletion(for: job.url.lastPathComponent, id: job.id, copyFailed: copyError != nil)
+            notifications.sendCompletion(for: job.url.lastPathComponent, id: job.id, needsAttention: !warnings.isEmpty)
         } catch {
             setStatus(job.id, Task.isCancelled || error is CancellationError ? .cancelled : .failed(error.localizedDescription))
         }
+    }
+
+    /// Fixes mis-heard words with the chosen assistant. Trouble reaching it never fails the lecture;
+    /// the transcript stays as it was and the log says why.
+    private func correct(_ output: inout LectureOutput, job: Job, glossary: Glossary) async throws -> CorrectionLog? {
+        let method = correctionMethod
+        guard method != .off else { return nil }
+        var log = CorrectionLog(method: method.rawValue)
+        do {
+            guard let backend = try CorrectionBackends.make(
+                method, model: correctionModel(for: method), key: keys.key(for: method)
+            ) else { return nil }
+            updateRunning(job.id, status: .correcting(0, 0))
+            let found = await slides.slides(for: job.url, in: slidesFolder)
+            log.slides = found?.name
+            let corrector = TranscriptCorrector(backend: backend, slides: found?.text ?? "", glossary: glossary)
+            let segments = try await corrector.correct(output.segments, log: &log) { [weak self] done, total in
+                await self?.updateRunning(job.id, status: .correcting(done, total))
+            }
+            output = output.replacingSegments(segments)
+        } catch {
+            try Task.checkCancellation()
+            if error is CancellationError { throw error }
+            log.failures.append(error.localizedDescription)
+        }
+        return log
     }
 
     private func refreshResults() async {
@@ -279,9 +346,9 @@ private final class CompletionNotifications: NSObject, UNUserNotificationCenterD
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    func sendCompletion(for name: String, id: UUID, copyFailed: Bool) {
+    func sendCompletion(for name: String, id: UUID, needsAttention: Bool) {
         let content = UNMutableNotificationContent()
-        content.title = copyFailed ? "전사 완료 · 폴더 복사 실패" : "전사 완료"
+        content.title = needsAttention ? "전사 완료 · 확인 필요" : "전사 완료"
         content.body = name
         content.sound = .default
         center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil)) { _ in }

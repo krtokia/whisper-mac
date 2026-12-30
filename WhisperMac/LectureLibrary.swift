@@ -40,7 +40,9 @@ actor LectureLibrary {
         try Glossary(text: text).fileText.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    func save(_ output: LectureOutput, for inputURL: URL, copyFolder: URL?) throws -> String? {
+    func save(
+        _ output: LectureOutput, correction: CorrectionLog?, for inputURL: URL, copyFolder: URL?
+    ) throws -> String? {
         try Task.checkCancellation()
         try prepareFolders()
 
@@ -52,7 +54,9 @@ actor LectureLibrary {
         let rawData = Data(TranscriptFormat.text(output.baselineSegments).utf8)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let reportData = try encoder.encode(QualityReport(source: inputURL.lastPathComponent, windows: output.windows))
+        let reportData = try encoder.encode(QualityReport(
+            source: inputURL.lastPathComponent, windows: output.windows, correction: correction
+        ))
         let previousRaw = try existingData(at: raw)
         let previousReport = try existingData(at: report)
 
@@ -162,6 +166,7 @@ actor LectureLibrary {
 private struct QualityReport: Encodable {
     let source: String
     let windows: [WindowReport]
+    let correction: CorrectionLog?
 }
 
 private enum LibraryError: LocalizedError {

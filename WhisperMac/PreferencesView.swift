@@ -36,8 +36,6 @@ struct PreferencesView: View {
 
                 Toggle("large-v3로 추가 재전사 (준비 중)", isOn: .constant(false))
                     .disabled(true)
-                Toggle("agy 후처리 (꺼짐)", isOn: .constant(false))
-                    .disabled(true)
             }
 
             Divider()

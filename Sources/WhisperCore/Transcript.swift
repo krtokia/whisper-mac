@@ -88,6 +88,11 @@ public struct TranscriptSegment: Codable, Equatable, Sendable {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    func replacingText(_ text: String) -> Self {
+        Self(start: start, end: end, text: text, avgLogprob: avgLogprob,
+             compressionRatio: compressionRatio, noSpeechProb: noSpeechProb, words: words)
+    }
+
     /// The part of the segment made of words whose midpoint is at or after `time`, or nil if none remain.
     func keepingWords(from time: Double) -> TranscriptSegment? {
         let kept = words.filter { $0.start + ($0.end - $0.start) / 2 >= time }

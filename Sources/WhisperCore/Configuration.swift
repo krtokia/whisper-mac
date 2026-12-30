@@ -27,6 +27,15 @@ public enum LectureConfiguration {
     public static let silencePenalty = 2.0
     public static let contextCharacters = 1_000
     public static let postProcessingCharacterTolerance = 0.15
+    /// Transcript characters sent to the correction assistant in one request.
+    public static let correctionPieceCharacters = 1_500
+    public static let correctionRequestsAtOnce = 4
+    public static let correctionMinimumCharacters = 2
+    public static let correctionMaximumCharacters = 15
+    /// Characters between the shared start and end of a replacement that may differ.
+    public static let correctionChangedCharacters = 5
+    /// Slide text sent with every correction request, at most.
+    public static let slideCharacters = 12_000
 }
 
 public enum DecodePass: String, Codable, Sendable {
