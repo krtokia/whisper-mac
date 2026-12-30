@@ -195,6 +195,10 @@ final class AppModel: ObservableObject {
             if copyAccess { copyFolder?.stopAccessingSecurityScopedResource() }
         }
 
+        // Without this macOS slows the app to about half speed while its window is in the background.
+        let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "강의 전사")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+
         do {
             try Task.checkCancellation()
             let duration = try await engine.duration(of: job.url)

@@ -6,6 +6,8 @@ public enum LectureConfiguration {
     public static let overlapSeconds = 18.0
     public static let boundarySeconds = 20.0
     public static let duplicateSimilarity = 0.92
+    /// How alike the opening of a straddling segment and the kept transcript's end must be to count as a repeat.
+    public static let overlapSimilarity = 0.8
     public static let repetitionGramSize = 3
     public static let repetitionThreshold = 0.35
     public static let logProbabilityThreshold = -1.0

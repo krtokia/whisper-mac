@@ -39,12 +39,14 @@ enum WindowMerge {
         }
         let anchor = 3
         guard tail.count >= anchor, head.count >= anchor else { return 0 }
+        // A longer cut that runs past the repeat still looks fairly alike, so take the closest match, not the longest.
+        var best = (count: 0, ratio: 0.0)
         for count in stride(from: min(tail.count, head.count), through: anchor, by: -1) {
-            guard head[(count - anchor)..<count].elementsEqual(tail.suffix(anchor)),
-                  similar(Array(tail.suffix(count)), Array(head.prefix(count))) else { continue }
-            return lengths[count - 1]
+            guard head[(count - anchor)..<count].elementsEqual(tail.suffix(anchor)) else { continue }
+            let ratio = similarity(Array(tail.suffix(count)), Array(head.prefix(count)))
+            if ratio >= LectureConfiguration.overlapSimilarity, ratio > best.ratio { best = (count, ratio) }
         }
-        return 0
+        return best.count == 0 ? 0 : lengths[best.count - 1]
     }
 
     static func removingDuplicates(
@@ -66,12 +68,18 @@ enum WindowMerge {
     private static func similar(_ left: [Character], _ right: [Character]) -> Bool {
         guard !left.isEmpty, !right.isEmpty else { return false }
         if left == right { return true }
-
-        let total = Double(left.count + right.count)
         let threshold = LectureConfiguration.duplicateSimilarity
-        guard 2 * Double(min(left.count, right.count)) / total >= threshold else { return false }
+        guard 2 * Double(min(left.count, right.count)) / Double(left.count + right.count) >= threshold else {
+            return false
+        }
+        return similarity(left, right) >= threshold
+    }
 
-        // Count matching characters in successive longest contiguous matches, as in SequenceMatcher.
+    /// Share of characters the two have in common, 0...1, counted as in SequenceMatcher:
+    /// successive longest contiguous matches.
+    private static func similarity(_ left: [Character], _ right: [Character]) -> Double {
+        guard !left.isEmpty, !right.isEmpty else { return 0 }
+        let total = Double(left.count + right.count)
         var ranges = [(left.indices, right.indices)]
         var matches = 0
         while let (leftRange, rightRange) = ranges.popLast() {
@@ -90,7 +98,6 @@ enum WindowMerge {
             }
             guard best.length > 0 else { continue }
             matches += best.length
-            if 2 * Double(matches) / total >= threshold { return true }
             if leftRange.lowerBound < best.left, rightRange.lowerBound < best.right {
                 ranges.append((leftRange.lowerBound..<best.left, rightRange.lowerBound..<best.right))
             }
@@ -100,6 +107,6 @@ enum WindowMerge {
                 ranges.append((leftEnd..<leftRange.upperBound, rightEnd..<rightRange.upperBound))
             }
         }
-        return false
+        return 2 * Double(matches) / total
     }
 }

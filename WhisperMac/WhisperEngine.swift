@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 import WhisperCore
-import WhisperKit
+import whisper
 
 enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
     case turbo = "large-v3-turbo"
@@ -9,11 +9,10 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var variant: String {
-        switch self {
-        case .turbo: return "openai_whisper-large-v3-v20240930"
-        case .large: return "openai_whisper-large-v3"
-        }
+    var fileName: String { "ggml-\(rawValue).bin" }
+
+    var downloadURL: URL {
+        URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(fileName)")!
     }
 }
 
@@ -23,14 +22,24 @@ enum ModelPreparation: Equatable, Sendable {
 }
 
 actor WhisperEngine: LectureDecoder {
+    private static let sampleRate = 16_000.0
+    /// Tokens of the prompt given to the glossary; whisper.cpp uses at most half its text context (224).
+    private static let glossaryTokens = 160
+    private static let contextCharacters = 120
+
     private let modelCache: URL
     private var loadedModel: SpeechModel?
-    private var kit: WhisperKit?
+    private var context: OpaquePointer?
     private var cachedWindow: LectureWindow?
     private var cachedSamples: [Float] = []
 
     init(modelCache: URL) {
         self.modelCache = modelCache
+        whisper_log_set({ _, _, _ in }, nil)
+    }
+
+    deinit {
+        if let context { whisper_free(context) }
     }
 
     func duration(of url: URL) throws -> Double {
@@ -45,49 +54,32 @@ actor WhisperEngine: LectureDecoder {
         stage: @Sendable (ModelPreparation) async -> Void,
         downloadProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        if loadedModel == model, kit != nil { return }
+        if loadedModel == model, context != nil { return }
 
-        kit = nil
+        if let context { whisper_free(context) }
+        context = nil
         loadedModel = nil
         try FileManager.default.createDirectory(at: modelCache, withIntermediateDirectories: true)
 
-        // The marker stores the path returned by the SDK only after a successful load.
-        let marker = modelCache.appendingPathComponent(model.variant + ".path")
-        let readyPath = try? String(contentsOf: marker, encoding: .utf8)
-        var folder = readyPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        if let cached = folder, !FileManager.default.fileExists(atPath: cached.path) {
-            folder = nil
-        }
-        if folder == nil {
+        let file = modelCache.appendingPathComponent(model.fileName)
+        if !FileManager.default.fileExists(atPath: file.path) {
             await stage(.downloading(nil))
-            folder = try await WhisperKit.download(variant: model.variant, downloadBase: modelCache) { progress in
-                if progress.totalUnitCount > 0 {
-                    downloadProgress(min(1, max(0, progress.fractionCompleted)))
-                }
-            }
+            // The file only gets its final name once it has arrived whole.
+            try await ModelDownload.fetch(model.downloadURL, to: file, progress: downloadProgress)
         }
-        guard let folder else { throw EngineError.missingModel }
         try Task.checkCancellation()
 
         await stage(.loading)
-        do {
-            let config = WhisperKitConfig(
-                modelFolder: folder.path,
-                tokenizerFolder: modelCache,
-                verbose: false,
-                prewarm: true,
-                load: true,
-                download: false
-            )
-            let ready = try await WhisperKit(config)
-            try Task.checkCancellation()
-            try folder.path.write(to: marker, atomically: true, encoding: .utf8)
-            kit = ready
-            loadedModel = model
-        } catch {
-            if !Task.isCancelled { try? FileManager.default.removeItem(at: marker) }
-            throw error
+        var parameters = whisper_context_default_params()
+        parameters.use_gpu = true
+        parameters.flash_attn = true
+        guard let loaded = whisper_init_from_file_with_params(file.path, parameters) else {
+            // A model that will not load is of no use on the next run either.
+            try? FileManager.default.removeItem(at: file)
+            throw EngineError.missingModel
         }
+        context = loaded
+        loadedModel = model
     }
 
     func clearAudio() {
@@ -98,136 +90,210 @@ actor WhisperEngine: LectureDecoder {
     func decode(
         audioURL: URL, window: LectureWindow, pass: DecodePass, glossary: Glossary, previousText: String
     ) async throws -> [TranscriptSegment] {
-        guard let kit, let tokenizer = kit.tokenizer, let modelWindow = kit.featureExtractor.windowSamples else {
-            throw EngineError.missingModel
-        }
+        guard let context else { throw EngineError.missingModel }
         try Task.checkCancellation()
         if cachedWindow != window {
-            cachedSamples = try AudioProcessor.loadAudioAsFloatArray(
-                fromPath: audioURL.path, startTime: window.start, endTime: window.end
-            )
+            cachedSamples = try Self.samples(from: audioURL, start: window.start, end: window.end)
             guard !cachedSamples.isEmpty else { throw EngineError.emptyAudio }
             cachedWindow = window
         }
 
         let profile = pass.profile
-        let vad: VoiceActivityDetector
-        if let minimumSilence = profile.minimumSilence {
-            // TODO: Prefer the SDK's minimum-silence option if it becomes available.
-            vad = MinimumSilenceVAD(minimumSilence: minimumSilence)
-        } else {
-            vad = EnergyVAD()
+        var parameters = whisper_full_default_params(
+            profile.beamSize > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY
+        )
+        parameters.n_threads = Int32(max(1, min(8, ProcessInfo.processInfo.activeProcessorCount - 2)))
+        parameters.print_progress = false
+        parameters.print_realtime = false
+        parameters.print_timestamps = false
+        parameters.print_special = false
+        parameters.translate = false
+        parameters.detect_language = false
+        // Forget the text of the previous call: left in, the overlap looks already written and is skipped.
+        parameters.no_context = true
+        // Within this call each 30 seconds is still conditioned on the text before it, unless the pass turns it off.
+        if !profile.carriesContext { parameters.n_max_text_ctx = 0 }
+        parameters.temperature = profile.temperatures[0]
+        parameters.temperature_inc = profile.temperatures.count > 1
+            ? profile.temperatures[1] - profile.temperatures[0] : 0
+        parameters.entropy_thold = Float(LectureConfiguration.compressionThreshold)
+        parameters.logprob_thold = Float(LectureConfiguration.logProbabilityThreshold)
+        parameters.no_speech_thold = Float(LectureConfiguration.silenceProbabilityThreshold)
+        parameters.greedy.best_of = Int32(profile.bestOf)
+        parameters.beam_search.beam_size = Int32(profile.beamSize)
+
+        // The glossary is repeated for every 30 seconds; without one, the previous window's ending opens this one.
+        let glossaryPrompt = Self.glossaryPrompt(glossary, context: context)
+        let prompt = glossaryPrompt.isEmpty ? String(previousText.suffix(Self.contextCharacters)) : glossaryPrompt
+        parameters.carry_initial_prompt = !glossaryPrompt.isEmpty
+
+        let cancelled = CancelFlag()
+        parameters.abort_callback = { data in
+            Unmanaged<CancelFlag>.fromOpaque(data!).takeUnretainedValue().isSet
         }
-        // Transcribe each SDK VAD chunk directly so a failing chunk throws and the next chunk can use its text.
-        let chunks = try await VADAudioChunker(windowPadding: 0, vad: vad)
-            .chunkAll(audioArray: cachedSamples, maxChunkLength: modelWindow, decodeOptions: nil)
+        parameters.abort_callback_user_data = Unmanaged.passUnretained(cancelled).toOpaque()
 
-        let promptLimit = Constants.maxTokenContext / 2 - 1
-        let contextLimit = 48
-        func encode(_ text: String) -> [Int] {
-            tokenizer.encode(text: text).filter { $0 < tokenizer.specialTokens.specialTokenBegin }
-        }
-        let glossaryTokens = glossary.promptTokens(limit: promptLimit, encode: encode)
-        var context = previousText
-        var segments: [TranscriptSegment] = []
-
-        for chunk in chunks {
-            try Task.checkCancellation()
-            guard chunk.audioSamples.contains(where: { $0 != 0 }) else { continue }
-            let budget = min(contextLimit, promptLimit - glossaryTokens.count)
-            // TODO: Use native previous-text conditioning if the SDK exposes it.
-            let contextTokens = profile.carriesContext && budget > 0 && !context.isEmpty
-                ? Array(encode(" " + context).suffix(budget)) : []
-            let prompt = glossaryTokens + contextTokens
-            // TODO: Use real beam/best-of and word n-gram blocking if the SDK adds them.
-            // topK and compression-triggered fallback approximate those settings.
-            let options = DecodingOptions(
-                language: LectureConfiguration.language,
-                temperature: profile.temperatures[0],
-                temperatureIncrementOnFallback: profile.temperatures[1] - profile.temperatures[0],
-                temperatureFallbackCount: profile.temperatures.count - 1,
-                topK: profile.bestOf,
-                detectLanguage: false,
-                skipSpecialTokens: true,
-                wordTimestamps: false,
-                windowClipTime: 0,
-                promptTokens: prompt.isEmpty ? nil : prompt,
-                compressionRatioThreshold: Float(LectureConfiguration.compressionThreshold),
-                logProbThreshold: Float(LectureConfiguration.logProbabilityThreshold),
-                noSpeechThreshold: nil,
-                concurrentWorkerCount: 1
-            )
-            let results = try await kit.transcribe(audioArray: chunk.audioSamples, decodeOptions: options)
-            let offset = window.start + Double(chunk.seekOffsetIndex) / Double(WhisperKit.sampleRate)
-            let chunkEnd = min(window.end, offset + Double(chunk.audioSamples.count) / Double(WhisperKit.sampleRate))
-            func timestamp(_ seconds: Float) -> Double {
-                guard seconds.isFinite else { return offset }
-                let localSeconds = (Double(seconds) * 10_000).rounded() / 10_000
-                return min(chunkEnd, offset + max(0, localSeconds))
-            }
-            let decoded = results.flatMap(\.segments).map { segment in
-                TranscriptSegment(
-                    start: timestamp(segment.start), end: timestamp(segment.end), text: segment.text,
-                    avgLogprob: Double(segment.avgLogprob), compressionRatio: Double(segment.compressionRatio),
-                    // TODO: Pass segment.noSpeechProb once WhisperKit computes it.
-                    noSpeechProb: nil,
-                    words: (segment.words ?? []).map {
-                        TranscriptWord(text: $0.word, start: timestamp($0.start), end: timestamp($0.end))
-                    }
-                )
-            }
-            segments.append(contentsOf: decoded)
-
-            if profile.carriesContext {
-                let newText = decoded.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !newText.isEmpty {
-                    context = String((context + " " + newText).suffix(LectureConfiguration.contextCharacters))
+        let samples = cachedSamples
+        let status = await withTaskCancellationHandler {
+            LectureConfiguration.language.withCString { language in
+                prompt.withCString { prompt in
+                    parameters.language = language
+                    parameters.initial_prompt = prompt
+                    return whisper_full(context, parameters, samples, Int32(samples.count))
                 }
             }
+        } onCancel: {
+            cancelled.set()
         }
-        return segments
+        try Task.checkCancellation()
+        guard status == 0 else { throw EngineError.decodingFailed }
+
+        let endOfText = whisper_token_eot(context)
+        func time(_ centiseconds: Int64) -> Double {
+            min(window.end, window.start + max(0, Double(centiseconds) / 100))
+        }
+        return (0..<whisper_full_n_segments(context)).map { index in
+            let text = String(cString: whisper_full_get_segment_text(context, index))
+            let logs = (0..<whisper_full_n_tokens(context, index))
+                .filter { whisper_full_get_token_id(context, index, $0) < endOfText }
+                .map { Double(log(max(whisper_full_get_token_p(context, index, $0), 1e-10))) }
+            return TranscriptSegment(
+                start: time(whisper_full_get_segment_t0(context, index)),
+                end: time(whisper_full_get_segment_t1(context, index)),
+                text: text,
+                avgLogprob: logs.isEmpty ? nil : logs.reduce(0, +) / Double(logs.count),
+                compressionRatio: Self.compressionRatio(text),
+                noSpeechProb: Double(whisper_full_get_segment_no_speech_prob(context, index))
+            )
+        }
+    }
+
+    /// The glossary terms that fit the prompt budget, in file order.
+    private static func glossaryPrompt(_ glossary: Glossary, context: OpaquePointer) -> String {
+        var prompt = ""
+        for term in glossary.terms {
+            let longer = prompt.isEmpty ? term : prompt + ", " + term
+            guard whisper_token_count(context, longer) <= glossaryTokens else { break }
+            prompt = longer
+        }
+        return prompt
+    }
+
+    private static func compressionRatio(_ text: String) -> Double? {
+        let data = Data(text.utf8)
+        guard !data.isEmpty, let packed = try? (data as NSData).compressed(using: .zlib), packed.length > 0 else {
+            return nil
+        }
+        return Double(data.count) / Double(packed.length)
+    }
+
+    /// The part of the file between `start` and `end` seconds as 16 kHz mono samples.
+    private static func samples(from url: URL, start: Double, end: Double) throws -> [Float] {
+        let file = try AVAudioFile(forReading: url)
+        let source = file.processingFormat
+        let first = AVAudioFramePosition((start * source.sampleRate).rounded())
+        let last = min(file.length, AVAudioFramePosition((end * source.sampleRate).rounded()))
+        guard first < last, let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(last - first)),
+              let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: source, to: target) else { return [] }
+        file.framePosition = first
+        try file.read(into: input, frameCount: AVAudioFrameCount(last - first))
+
+        let capacity = AVAudioFrameCount(Double(input.frameLength) * sampleRate / source.sampleRate) + 4_096
+        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return [] }
+        var supplied = false
+        var failure: NSError?
+        let result = converter.convert(to: output, error: &failure) { _, status in
+            if supplied {
+                status.pointee = .endOfStream
+                return nil
+            }
+            supplied = true
+            status.pointee = .haveData
+            return input
+        }
+        if let failure { throw failure }
+        guard result != .error, let channel = output.floatChannelData else { return [] }
+        return Array(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength)))
     }
 }
 
-private final class MinimumSilenceVAD: VoiceActivityDetector, @unchecked Sendable {
-    private let detector: EnergyVAD
-    private let minimumSamples: Int
+private final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
 
-    init(minimumSilence: Double) {
-        let detector = EnergyVAD()
-        self.detector = detector
-        minimumSamples = Int((minimumSilence * Double(detector.sampleRate)).rounded())
-        super.init(sampleRate: detector.sampleRate, frameLengthSamples: detector.frameLengthSamples)
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
+/// Downloads a model to a temporary name and moves it into place only when it is complete.
+private final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let destination: URL
+    private let progress: @Sendable (Double) -> Void
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var moveError: Error?
+
+    private init(destination: URL, progress: @escaping @Sendable (Double) -> Void) {
+        self.destination = destination
+        self.progress = progress
     }
 
-    override func voiceActivity(in waveform: [Float]) -> [Bool] {
-        var activity = detector.voiceActivity(in: waveform)
-        var start = 0
-        while start < activity.count {
-            if activity[start] {
-                start += 1
-                continue
+    static func fetch(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let download = ModelDownload(destination: destination, progress: progress)
+        let session = URLSession(configuration: .default, delegate: download, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(with: url)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                download.continuation = continuation
+                task.resume()
             }
-            var end = start + 1
-            while end < activity.count, !activity[end] { end += 1 }
-            let samples = min(waveform.count, end * frameLengthSamples) - start * frameLengthSamples
-            if samples < minimumSamples {
-                activity.replaceSubrange(start..<end, with: repeatElement(true, count: end - start))
-            }
-            start = end
+        } onCancel: {
+            task.cancel()
         }
-        return activity
+    }
+
+    func urlSession(
+        _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
+    ) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        progress(min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // The temporary file is removed when this returns, so it has to be moved here.
+        do {
+            guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200 else { throw EngineError.downloadFailed }
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: location, to: destination)
+        } catch {
+            moveError = error
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error = error ?? moveError {
+            continuation?.resume(throwing: (error as? URLError)?.code == .cancelled ? CancellationError() : error)
+        } else {
+            continuation?.resume()
+        }
+        continuation = nil
     }
 }
 
 private enum EngineError: LocalizedError {
     case missingModel
     case emptyAudio
+    case decodingFailed
+    case downloadFailed
 
     var errorDescription: String? {
         switch self {
-        case .missingModel: return "전사 모델이나 토크나이저를 불러올 수 없습니다."
+        case .missingModel: return "전사 모델을 불러올 수 없습니다."
         case .emptyAudio: return "이 구간에서 읽을 수 있는 오디오가 없습니다."
+        case .decodingFailed: return "이 구간을 전사하지 못했습니다."
+        case .downloadFailed: return "전사 모델을 내려받지 못했습니다."
         }
     }
 }

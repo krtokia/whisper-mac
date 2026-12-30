@@ -15,3 +15,4 @@ xcuserdata/
 *.mlmodel
 *.mlmodelc/
 *.mlpackage/
+Packages/WhisperCpp/whisper.xcframework/

@@ -7,11 +7,12 @@
 Apple Silicon Mac, macOS 14 이상, Xcode 16 이상이 필요합니다. 저장소 루트에서 다음을 실행합니다.
 
 ```sh
-brew install xcodegen && xcodegen
+brew install xcodegen
+scripts/fetch-whisper.sh && xcodegen
 open WhisperMac.xcodeproj
 ```
 
-Xcode에서 패키지 확인이 끝나면 **WhisperMac** 스킴과 **My Mac**을 골라 Run(⌘R)을 누릅니다. 로컬 실행용 서명으로 설정했습니다. 첫 MP3를 넣으면 Hugging Face에서 모델과 토크나이저를 받습니다. 모델 다운로드 진행률은 대기열에 표시되고, 첫 로드 때 Core ML이 모델을 준비합니다.
+`scripts/fetch-whisper.sh`는 미리 빌드된 whisper.cpp 프레임워크를 `Packages/WhisperCpp/`에 받습니다(저장소에는 넣지 않습니다). **WhisperMac** 스킴과 **My Mac**을 골라 Run(⌘R)을 누릅니다. 로컬 실행용 서명으로 설정했습니다. 첫 MP3를 넣으면 Hugging Face에서 모델 파일(`ggml-large-v3-turbo.bin`, 약 1.6GB)을 받고, 진행률은 대기열에 표시됩니다.
 
 WhisperCore는 macOS와 리눅스에서 Swift 5.10 이상으로 테스트할 수 있습니다.
 
@@ -33,9 +34,10 @@ swift test
 | --- | --- |
 | `Sources/WhisperCore/` | 창 계획, 품질 점수와 후보 선택, 경계 병합, 이름과 용어집, TXT 형식, 후처리 인터페이스 |
 | `Tests/WhisperCoreTests/` | 플랫폼 독립 XCTest |
-| `WhisperMac/` | SwiftUI 대기열·결과·설정, WhisperKit 연결, 저장과 ZIP |
-| `project.yml` | XcodeGen 설정, WhisperKit v1.1.1 고정 |
-| `docs/` | WhisperKit API와 agy 후처리 메모 |
+| `WhisperMac/` | SwiftUI 대기열·결과·설정, whisper.cpp 연결, 저장과 ZIP |
+| `project.yml` | XcodeGen 설정 |
+| `Packages/WhisperCpp/`, `scripts/` | whisper.cpp 프레임워크(b5907) 패키지와 내려받기 스크립트 |
+| `docs/` | 전사 엔진 메모(whisper.cpp, 이전 WhisperKit 확인 기록)와 agy 후처리 메모 |
 
 런타임 파일은 `~/Library/Application Support/WhisperMac/` 아래에 저장합니다.
 

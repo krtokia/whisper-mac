@@ -143,12 +143,14 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(
             WindowMerge.ownedSegments([respelled], by: window, after: 480,
                                       previousText: "이 부분은 칠판의 그림으로 정리하겠습니다. 113번 문장입니다.").map(\.text),
-            [respelled.text]
-        )
-        XCTAssertEqual(
-            WindowMerge.ownedSegments([respelled], by: window, after: 480,
-                                      previousText: "이 부분은 칠판의 그림으로 정리하겠습니다. 백십삼번 문장입니다.").map(\.text),
             ["소비자 행동은 이어집니다."]
+        )
+        // The repeat opens with a different word.
+        let reworded = segment(478, 490, "왜냐하면 나는 배가 고파서 떡볶이를 사먹고 포만감을 느끼겠죠. 내가 또 먹고 싶은 걸 먹는 거니까")
+        XCTAssertEqual(
+            WindowMerge.ownedSegments([reworded], by: window, after: 480,
+                                      previousText: "그렇게 되면 나는 배가 고파서 떡볶이를 사 먹고 포만감을 느끼겠죠.").map(\.text),
+            ["내가 또 먹고 싶은 걸 먹는 거니까"]
         )
         // Nothing but the repeat: dropped. No recognisable repeat: kept whole rather than lost.
         XCTAssertEqual(
@@ -166,6 +168,11 @@ final class TranscriptTests: XCTestCase {
         let text = "다음 주 과제와도 연결되는 내용입니다. 중요한 내용입니다. 질문이 있으면 해주세요."
         let length = WindowMerge.repeatedPrefixLength(of: text, after: previous)
         XCTAssertEqual(String(text.dropFirst(length)), ". 중요한 내용입니다. 질문이 있으면 해주세요.")
+        // The next sentence ends like the kept transcript does; cutting there would lose it.
+        let kept = "56번 문장입니다. 가격 정책은 기업의 성과에 직접적인 영향을 줍니다. 다음 주 과제와도 연결되는 내용입니다."
+        let next = "가격 정책은 기업의 성과에 직접적인 영향을 줍니다. 다음 주 과제와도 연결되는 내용입니다. 57번 문장입니다. 경쟁 분석은"
+        XCTAssertEqual(String(next.dropFirst(WindowMerge.repeatedPrefixLength(of: next, after: kept))),
+                       ". 57번 문장입니다. 경쟁 분석은")
         XCTAssertEqual(WindowMerge.repeatedPrefixLength(of: "새로운 문장입니다.", after: ""), 0)
     }
 

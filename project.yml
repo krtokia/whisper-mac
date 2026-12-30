@@ -5,9 +5,8 @@ options:
 packages:
   WhisperCore:
     path: .
-  ArgmaxOSS:
-    url: https://github.com/argmaxinc/argmax-oss-swift
-    exactVersion: "1.1.1"
+  WhisperCpp:
+    path: Packages/WhisperCpp
 targets:
   WhisperMac:
     type: application
@@ -16,8 +15,8 @@ targets:
     dependencies:
       - package: WhisperCore
         product: WhisperCore
-      - package: ArgmaxOSS
-        product: WhisperKit
+      - package: WhisperCpp
+        product: WhisperCpp
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.whispermac.app
