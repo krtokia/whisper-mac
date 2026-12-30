@@ -239,4 +239,28 @@ public enum SlideMatch {
         }
         return matches.count == 1 ? matches[0] : nil
     }
+
+    /// The slides whose own vocabulary shows up most in a transcript, when one set clearly stands out.
+    /// Only words that few of the other slides use are counted, so the course's everyday terms do not decide it.
+    public static func pick(_ slides: [String: String], matching transcript: String) -> String? {
+        func words(_ text: String) -> Set<String> {
+            Set(text.split(whereSeparator: { !$0.isLetter }).map(String.init).filter { $0.count >= 2 })
+        }
+        let vocabularies = slides.mapValues(words)
+        var slidesWithWord: [String: Int] = [:]
+        for vocabulary in vocabularies.values {
+            for word in vocabulary { slidesWithWord[word, default: 0] += 1 }
+        }
+        let common = max(1, slides.count / 4)
+        // Spoken words carry endings the slides do not, so a slide word counts wherever it appears.
+        let spoken = transcript.filter { !$0.isWhitespace }
+        let scores = vocabularies.compactMap { name, vocabulary -> (name: String, score: Double)? in
+            let own = vocabulary.filter { slidesWithWord[$0, default: 0] <= common }
+            guard own.count >= LectureConfiguration.slideMatchMinimumWords else { return nil }
+            return (name, Double(own.filter { spoken.contains($0) }.count) / Double(own.count))
+        }.sorted { ($0.score, $1.name) > ($1.score, $0.name) }
+        guard let best = scores.first, best.score >= LectureConfiguration.slideMatchShare else { return nil }
+        if scores.count > 1, best.score < scores[1].score * LectureConfiguration.slideMatchLead { return nil }
+        return best.name
+    }
 }

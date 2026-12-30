@@ -1,10 +1,12 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct CorrectionView: View {
     @ObservedObject var app: AppModel
     @State private var key = ""
     @State private var savedKey = ""
+    @State private var isChoosingSlides = false
 
     private var method: CorrectionMethod { app.correctionMethod }
 
@@ -40,12 +42,22 @@ struct CorrectionView: View {
                             }
                             GridRow {
                                 Text("모델")
+                                HStack {
                                 TextField("", text: Binding(
                                     get: { app.correctionModel(for: method) },
                                     set: { app.setCorrectionModel($0, for: method) }
                                 ), prompt: Text(method.defaultModel.isEmpty ? "도구의 기본 모델" : "\(method.defaultModel) (기본)"))
                                 .textFieldStyle(.roundedBorder)
                                 .accessibilityLabel("모델")
+                                if !method.suggestedModels.isEmpty {
+                                    Menu("고르기") {
+                                        ForEach(method.suggestedModels, id: \.id) { suggestion in
+                                            Button(suggestion.label) { app.setCorrectionModel(suggestion.id, for: method) }
+                                        }
+                                    }
+                                    .fixedSize()
+                                }
+                                }
                             }
                         }
                         .padding(6)
@@ -54,30 +66,43 @@ struct CorrectionView: View {
                     }
 
                     GroupBox {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text(app.slidesFolder?.path ?? "지정 안 함")
-                                    .foregroundStyle(app.slidesFolder == nil ? .secondary : .primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .help(app.slidesFolder?.path ?? "")
-                                Spacer()
-                                Button("선택…", action: chooseSlidesFolder)
-                                Button("해제") { app.slidesFolder = nil }
-                                    .disabled(app.slidesFolder == nil)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(app.slideNames, id: \.self) { name in
+                                HStack {
+                                    Image(systemName: "doc.richtext").foregroundStyle(.secondary)
+                                    Text(String(name.dropLast(4)))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .help(name)
+                                    Spacer()
+                                    if app.slidesBeingRead.contains(name) {
+                                        ProgressView().controlSize(.small)
+                                        Text("글자 읽는 중").font(.callout).foregroundStyle(.secondary)
+                                    } else if !app.isSlideRead(name) {
+                                        Label("읽지 못함", systemImage: "exclamationmark.circle")
+                                            .font(.callout).foregroundStyle(.orange)
+                                    }
+                                    Button("지우기", role: .destructive) { app.removeSlide(name) }
+                                        .disabled(app.slidesBeingRead.contains(name))
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 6)
+                                Divider()
                             }
-                            Text("""
-                            교안 PDF 를 같이 보여 주면 전문 용어를 더 잘 고칩니다. 녹음 파일 옆과 이 폴더(하위 폴더 포함)에서 \
-                            찾고, 이름이 녹음과 같거나 과목 이름 뒤에 "주차-강" 숫자가 오면 됩니다(예: 마케팅관리론1-2.pdf). \
-                            없으면 문맥만으로 고칩니다.
-                            """)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Text(app.slideNames.isEmpty
+                                     ? "넣은 교안이 없습니다. 없어도 문맥만으로 고칩니다."
+                                     : "이름이 강의와 맞으면 자동으로 짝지어지고, 대기열에서 강의마다 바꿀 수 있습니다.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                Button("PDF 추가…") { isChoosingSlides = true }
+                            }
+                            .padding(6)
                         }
-                        .padding(6)
                     } label: {
-                        Text("교안 폴더").font(.headline)
+                        Text("교안").font(.headline)
                     }
                 }
 
@@ -92,6 +117,16 @@ struct CorrectionView: View {
             }
             .padding(8)
         }
+        .fileImporter(isPresented: $isChoosingSlides, allowedContentTypes: [.pdf], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): app.addSlides(urls)
+            case .failure(let error): app.message = error.localizedDescription
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            app.addSlides(urls)
+            return true
+        }
         .onAppear(perform: loadKey)
         .onChange(of: app.correctionMethod) { _, _ in loadKey() }
     }
@@ -104,16 +139,6 @@ struct CorrectionView: View {
     private func saveKey() {
         app.setCorrectionKey(key, for: method)
         savedKey = app.correctionKey(for: method)
-    }
-
-    private func chooseSlidesFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.directoryURL = app.slidesFolder
-        panel.begin { response in
-            if response == .OK { app.slidesFolder = panel.url }
-        }
     }
 }
 

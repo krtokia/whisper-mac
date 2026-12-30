@@ -36,6 +36,11 @@ public enum LectureConfiguration {
     public static let correctionChangedCharacters = 5
     /// Slide text sent with every correction request, at most.
     public static let slideCharacters = 12_000
+    /// Share of a slide file's own words that must appear in the transcript to pair them by content.
+    public static let slideMatchShare = 0.35
+    /// How far ahead of the runner-up the best slide file must be.
+    public static let slideMatchLead = 1.4
+    public static let slideMatchMinimumWords = 10
 }
 
 public enum DecodePass: String, Codable, Sendable {

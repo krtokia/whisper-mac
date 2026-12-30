@@ -24,6 +24,22 @@ actor LectureLibrary {
         try names(in: resultsFolder, extension: "txt")
     }
 
+    /// The correction note on the first line of each result, for the ones that carry one.
+    func resultNotes() -> [String: String] {
+        var notes: [String: String] = [:]
+        for name in (try? resultNames()) ?? [] {
+            guard let handle = try? FileHandle(forReadingFrom: resultsFolder.appendingPathComponent(name)) else { continue }
+            defer { try? handle.close() }
+            let start = String(decoding: (try? handle.read(upToCount: 400)) ?? Data(), as: UTF8.self)
+            if let line = start.components(separatedBy: .newlines).first, line.hasPrefix(Self.notePrefix) {
+                notes[name] = String(line.dropFirst(Self.notePrefix.count))
+            }
+        }
+        return notes
+    }
+
+    static let notePrefix = "※ 낱말 교정: "
+
     func glossaryCourses() throws -> [String] {
         try names(in: glossaryFolder, extension: "txt").map { String($0.dropLast(4)) }
     }
@@ -41,7 +57,7 @@ actor LectureLibrary {
     }
 
     func save(
-        _ output: LectureOutput, correction: CorrectionLog?, for inputURL: URL, copyFolder: URL?
+        _ output: LectureOutput, correction: CorrectionLog?, note: String, for inputURL: URL, copyFolder: URL?
     ) throws -> String? {
         try Task.checkCancellation()
         try prepareFolders()
@@ -50,7 +66,8 @@ actor LectureLibrary {
         let result = resultsFolder.appendingPathComponent(name)
         let raw = rawFolder.appendingPathComponent(name)
         let report = reportsFolder.appendingPathComponent(reportName(name))
-        let finalData = Data(TranscriptFormat.text(output.segments).utf8)
+        // The first line says how far the text can be trusted: corrected or not, and against which slides.
+        let finalData = Data((note + "\n" + TranscriptFormat.text(output.segments)).utf8)
         let rawData = Data(TranscriptFormat.text(output.baselineSegments).utf8)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

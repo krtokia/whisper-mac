@@ -33,6 +33,21 @@ enum CorrectionMethod: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Models tried on real lectures, offered so nobody has to type an id.
+    var suggestedModels: [(id: String, label: String)] {
+        switch self {
+        case .claudeAPI:
+            return [("claude-haiku-5-5", "claude-haiku-5-5 · 가장 쌈, 기본"), ("claude-sonnet-5-5", "claude-sonnet-5-5"),
+                    ("claude-opus-5-5", "claude-opus-5-5 · 가장 많이 고침")]
+        case .openAIAPI:
+            return [("gpt-6.2-sol", "gpt-6.2-sol · 기본"), ("gpt-6-luna", "gpt-6-luna")]
+        case .claudeCLI:
+            return [("haiku", "haiku · 기본"), ("sonnet", "sonnet"), ("opus", "opus")]
+        case .off, .codexCLI:
+            return []
+        }
+    }
+
     var usesKey: Bool { self == .claudeAPI || self == .openAIAPI }
 
     /// The installed command this method runs, if it runs one.
@@ -255,33 +270,61 @@ struct InstalledCommand: CorrectionBackend {
     }
 }
 
-/// Finds a lecture's slide PDF and reads its text; slides are usually pictures, so every page is read with OCR.
-struct SlideLibrary: Sendable {
-    /// Where page text is kept after the first read, since OCR takes a while.
-    let cache: URL
+/// Which slides go with a lecture.
+enum SlideChoice: Hashable {
+    /// The stored PDF whose name matches the recording, if exactly one does.
+    case automatic
+    case none
+    case named(String)
+}
 
-    func slides(for lecture: URL, in folder: URL?) async -> (name: String, text: String)? {
-        await Task.detached(priority: .userInitiated) { read(for: lecture, in: folder) }.value
+/// Slide PDFs the user has added, kept with the app's other files next to the text read from them.
+struct SlideLibrary: Sendable {
+    let folder: URL
+
+    func names() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.lowercased().hasSuffix(".pdf") }
+            .map(\.precomposedStringWithCanonicalMapping)
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    private func read(for lecture: URL, in folder: URL?) -> (name: String, text: String)? {
+    /// Copies a PDF in under its own name, replacing one of the same name.
+    func add(_ url: URL) throws -> String {
         let files = FileManager.default
-        var found: [String: URL] = [:]
-        func add(_ url: URL) {
-            if url.pathExtension.lowercased() == "pdf" { found[url.lastPathComponent] = found[url.lastPathComponent] ?? url }
-        }
-        // A PDF beside the recording comes first, then the chosen slide folder and everything under it.
-        (try? files.contentsOfDirectory(at: lecture.deletingLastPathComponent(), includingPropertiesForKeys: nil))?
-            .forEach(add)
-        if let folder, let walker = files.enumerator(at: folder, includingPropertiesForKeys: nil,
-                                                     options: [.skipsHiddenFiles]) {
-            for case let url as URL in walker { add(url) }
-        }
-        guard let name = SlideMatch.pick(found.keys.sorted(), for: lecture), let url = found[name] else { return nil }
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = url.lastPathComponent.precomposedStringWithCanonicalMapping
+        try? files.removeItem(at: file(name))
+        try? files.removeItem(at: textFile(name))
+        try files.copyItem(at: url, to: file(name))
+        return name
+    }
 
-        let saved = cache.appendingPathComponent(name.precomposedStringWithCanonicalMapping + ".txt")
-        if let text = try? String(contentsOf: saved, encoding: .utf8), !text.isEmpty { return (name, text) }
-        guard let document = PDFDocument(url: url) else { return nil }
+    func remove(_ name: String) {
+        try? FileManager.default.removeItem(at: file(name))
+        try? FileManager.default.removeItem(at: textFile(name))
+    }
+
+    func hasText(_ name: String) -> Bool { FileManager.default.fileExists(atPath: textFile(name).path) }
+
+    /// The slides' text. Slides are usually pictures, so every page is read with OCR the first time
+    /// and the result is kept, since that takes a while.
+    func text(of name: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            Self.reading.async { continuation.resume(returning: read(name)) }
+        }
+    }
+
+    /// One PDF at a time, off the threads Swift's tasks share: reading blocks for seconds per file,
+    /// and many at once would leave no thread for transcription to run on.
+    private static let reading = DispatchQueue(label: "WhisperMac.slides", qos: .utility)
+
+    private func file(_ name: String) -> URL { folder.appendingPathComponent(name) }
+    private func textFile(_ name: String) -> URL { folder.appendingPathComponent(name + ".txt") }
+
+    private func read(_ name: String) -> String? {
+        if let text = try? String(contentsOf: textFile(name), encoding: .utf8), !text.isEmpty { return text }
+        guard let document = PDFDocument(url: file(name)) else { return nil }
         var pages: [String] = []
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index) else { continue }
@@ -297,8 +340,7 @@ struct SlideLibrary: Sendable {
         }
         let text = SlideText.joined(pages: pages)
         guard !text.isEmpty else { return nil }
-        try? files.createDirectory(at: cache, withIntermediateDirectories: true)
-        try? text.write(to: saved, atomically: true, encoding: .utf8)
-        return (name, text)
+        try? text.write(to: textFile(name), atomically: true, encoding: .utf8)
+        return text
     }
 }

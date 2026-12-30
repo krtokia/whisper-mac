@@ -68,6 +68,17 @@ final class CorrectionTests: XCTestCase {
         XCTAssertNil(SlideMatch.pick(names, for: URL(fileURLWithPath: "/x/녹음.mp3")))
     }
 
+    func testSlideIsMatchedByContentWhenOneStandsOut() {
+        func slide(_ topic: String) -> String {
+            "가나다라마바사아자차카타".map { "\(topic)낱말\($0)" }.joined(separator: " ") + " 마케팅 관리 강의"
+        }
+        let slides = ["a.pdf": slide("유통"), "b.pdf": slide("가격"), "c.pdf": slide("촉진"), "d.pdf": slide("제품")]
+        let spoken = "가나다라마바사아자".map { "가격낱말\($0)을 보면" }.joined(separator: " ") + " 마케팅 관리 강의 유통낱말가"
+        XCTAssertEqual(SlideMatch.pick(slides, matching: spoken), "b.pdf")
+        XCTAssertNil(SlideMatch.pick(slides, matching: "마케팅 관리 강의 이야기만 합니다"))
+        XCTAssertNil(SlideMatch.pick(["a.pdf": slide("유통"), "b.pdf": slide("유통")], matching: slide("유통")))
+    }
+
     func testSlideTextDropsLinesRepeatedOnMostPages() {
         let pages = (1...4).map { "숭실사이버대학교\n\($0)쪽 내용" }
         XCTAssertEqual(SlideText.joined(pages: pages), "1쪽 내용\n2쪽 내용\n3쪽 내용\n4쪽 내용")

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import UserNotifications
@@ -18,11 +19,13 @@ enum JobStatus: Equatable {
     var label: String {
         switch self {
         case .waiting: return "대기"
-        case .model(.downloading): return "모델 준비 중 · 다운로드"
-        case .model(.loading): return "모델 준비 중 · 로딩"
-        case .transcribing(let current, let total): return "전사 중 (창 \(current)/\(total))"
-        case .verifying(let current, let total): return "재검증 중 (창 \(current)/\(total))"
-        case .correcting(let done, let total): return "낱말 교정 중 (\(done)/\(total))"
+        case .model(.downloading(let fraction)):
+            return "모델 받는 중" + (fraction.map { " \(Int($0 * 100))%" } ?? "")
+        case .model(.loading): return "모델 불러오는 중"
+        case .transcribing(let current, let total): return "전사 중 · \(total)구간 중 \(current)번째"
+        case .verifying(let current, let total): return "다시 듣는 중 · \(total)구간 중 \(current)번째"
+        case .correcting(_, 0): return "낱말 교정 준비 중"
+        case .correcting(let done, let total): return "낱말 교정 중 · \(total)조각 중 \(done)개 끝남"
         case .saving: return "저장 중"
         case .completed(nil): return "완료"
         case .completed(.some): return "완료 · 확인 필요"
@@ -46,6 +49,41 @@ enum JobStatus: Equatable {
         }
     }
 
+    var isCompleted: Bool {
+        if case .completed = self { return true }
+        return false
+    }
+
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    /// True until correction begins, while the slides for the lecture can still be changed.
+    var canChooseSlides: Bool {
+        switch self {
+        case .waiting, .model, .transcribing, .verifying: return true
+        default: return false
+        }
+    }
+
+    var canRetry: Bool { isFailure || self == .cancelled }
+
+    var isFinished: Bool { isCompleted || canRetry }
+
+    var isWorking: Bool { !isFinished && self != .waiting }
+
+    /// How far along the current step is, when that is known.
+    var fraction: Double? {
+        switch self {
+        case .model(.downloading(let fraction)): return fraction
+        case .transcribing(let current, let total), .verifying(let current, let total):
+            return total > 0 ? Double(current - 1) / Double(total) : nil
+        case .correcting(let done, let total): return total > 0 ? Double(done) / Double(total) : nil
+        default: return nil
+        }
+    }
+
     var shouldRestore: Bool {
         switch self {
         case .waiting, .model, .transcribing, .verifying, .correcting, .saving: return true
@@ -60,16 +98,73 @@ enum ModelState: Equatable {
     case ready
 }
 
+/// How much disk the app's own folder takes, by kind of file.
+struct StorageUsage: Equatable {
+    var results: Int64 = 0
+    var slides: Int64 = 0
+    var models: Int64 = 0
+    /// Files in the model folder that no current model uses, left by earlier versions of the app.
+    var leftovers: Int64 = 0
+
+    static func text(_ bytes: Int64) -> String {
+        bytes == 0 ? "없음" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+enum StorageKind: String, Identifiable {
+    case results, slides, leftovers
+    var id: String { rawValue }
+}
+
+/// How far a result's text was corrected, as the traffic light shown beside it.
+enum CorrectionLevel {
+    /// Corrected against the lecture's slides.
+    case full
+    /// Corrected from context alone, or only in part.
+    case partial(String)
+    /// Not corrected.
+    case none(String)
+
+    init?(note: String?) {
+        guard let note else { return nil }
+        if note.hasPrefix("안 함") { self = .none("교정 안 함") }
+        else if note.hasPrefix("하지 못함") { self = .none("교정하지 못함") }
+        else if note.contains("일부는 하지 못함") { self = .partial("일부만 교정") }
+        else if note.contains("교안 없이") { self = .partial("교안 없이 교정") }
+        else { self = .full }
+    }
+
+    var color: Color {
+        switch self {
+        case .full: return .green
+        case .partial: return .orange
+        case .none: return .red
+        }
+    }
+
+    /// What is missing; nothing when the result is fully corrected.
+    var caption: String? {
+        switch self {
+        case .full: return nil
+        case .partial(let text), .none(let text): return text
+        }
+    }
+}
+
 struct Job: Identifiable {
     let id = UUID()
     let url: URL
     var status: JobStatus = .waiting
+    /// What the finished lecture's correction did, for the queue.
+    var outcome: String?
+    var slide: SlideChoice = .automatic
 }
 
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var jobs: [Job] = []
     @Published private(set) var results: [String] = []
+    @Published private(set) var resultNotes: [String: String] = [:]
     @Published private(set) var glossaryCourses: [String] = []
     @Published var message: String?
     @Published private(set) var workingWithResults = false
@@ -86,15 +181,15 @@ final class AppModel: ObservableObject {
     @Published var correctionMethod: CorrectionMethod {
         didSet { defaults.set(correctionMethod.rawValue, forKey: Self.correctionKey) }
     }
-    @Published var slidesFolder: URL? {
-        didSet { defaults.set(slidesFolder, forKey: Self.slidesKey) }
-    }
+    @Published private(set) var storage = StorageUsage()
+    @Published private(set) var slideNames: [String] = []
+    /// Slides whose pages are being read right now.
+    @Published private(set) var slidesBeingRead: Set<String> = []
 
     private static let correctionKey = "correctionMethod"
     private static let correctionModelKey = "correctionModel."
-    private static let slidesKey = "slidesFolderURL"
     private let keys = KeyStore(url: AppModel.supportRoot.appendingPathComponent("keys.json"))
-    private let slides = SlideLibrary(cache: AppModel.supportRoot.appendingPathComponent("slides", isDirectory: true))
+    private let slides = SlideLibrary(folder: AppModel.supportRoot.appendingPathComponent("slides", isDirectory: true))
     private static let queueKey = "pendingLectureURLs"
     private static let modelKey = "speechModel"
     private static let copyKey = "copyFolderURL"
@@ -115,7 +210,6 @@ final class AppModel: ObservableObject {
         model = defaults.string(forKey: Self.modelKey).flatMap(SpeechModel.init(rawValue:)) ?? .turbo
         copyFolder = defaults.url(forKey: Self.copyKey)
         correctionMethod = defaults.string(forKey: Self.correctionKey).flatMap(CorrectionMethod.init(rawValue:)) ?? .off
-        slidesFolder = defaults.url(forKey: Self.slidesKey)
         if let pending = defaults.data(forKey: Self.queueKey),
            let urls = try? JSONDecoder().decode([URL].self, from: pending) {
             jobs = urls.map { Job(url: $0) }
@@ -138,10 +232,13 @@ final class AppModel: ObservableObject {
         do {
             try await library.prepareFolders()
             results = try await library.resultNames()
+            resultNotes = await library.resultNotes()
             glossaryCourses = try await library.glossaryCourses()
         } catch {
             message = error.localizedDescription
         }
+        slideNames = slides.names()
+        slideNames.forEach(readSlide)
         if !jobs.isEmpty { notifications.requestPermission() }
         refreshModelStates()
         // A fresh install has no model at all, so the chosen one starts arriving right away.
@@ -151,16 +248,108 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func enqueue(_ urls: [URL]) -> Bool {
-        let audio = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "mp3" && !$0.hasDirectoryPath }
+        let files = urls.filter { $0.isFileURL && !$0.hasDirectoryPath }
+        let audio = files.filter { $0.pathExtension.lowercased() == "mp3" }
+        let documents = files.filter { $0.pathExtension.lowercased() == "pdf" }
+        // Slides dropped along with recordings are stored first, so the recordings can be matched to them.
+        addSlides(documents)
         guard !audio.isEmpty else {
-            message = "MP3 파일을 선택해 주세요."
-            return false
+            if documents.isEmpty { message = "강의 MP3 나 교안 PDF 를 넣어 주세요." }
+            return !documents.isEmpty
         }
         jobs.append(contentsOf: audio.map { Job(url: $0.standardizedFileURL) })
         persistQueue()
         notifications.requestPermission()
         startNext()
         return true
+    }
+
+    func addSlides(_ urls: [URL]) {
+        for url in urls where url.pathExtension.lowercased() == "pdf" {
+            do {
+                readSlide(try slides.add(url))
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+        slideNames = slides.names()
+    }
+
+    var storageFolder: URL { Self.supportRoot }
+
+    func refreshStorage() async {
+        let root = Self.supportRoot
+        let models = Self.models.folder
+        let known = Set(SpeechModel.allCases.map(\.fileName) + [SpeechDetector.fileName])
+        storage = await Task.detached {
+            func size(_ url: URL) -> Int64 {
+                let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey]
+                if let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true {
+                    return Int64(values.totalFileAllocatedSize ?? 0)
+                }
+                guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys)) else { return 0 }
+                var total: Int64 = 0
+                for case let file as URL in walker {
+                    total += Int64((try? file.resourceValues(forKeys: keys))?.totalFileAllocatedSize ?? 0)
+                }
+                return total
+            }
+            var usage = StorageUsage()
+            usage.results = ["results", "raw", "reports"].map { size(root.appendingPathComponent($0)) }.reduce(0, +)
+            usage.slides = size(root.appendingPathComponent("slides"))
+            for item in (try? FileManager.default.contentsOfDirectory(at: models, includingPropertiesForKeys: nil)) ?? [] {
+                if known.contains(item.lastPathComponent) { usage.models += size(item) } else { usage.leftovers += size(item) }
+            }
+            return usage
+        }.value
+    }
+
+    func clearStorage(_ kind: StorageKind) async {
+        switch kind {
+        case .results:
+            await delete(nil)
+        case .slides:
+            slides.names().forEach(slides.remove)
+            slideNames = slides.names()
+        case .leftovers:
+            let known = Set(SpeechModel.allCases.map(\.fileName) + [SpeechDetector.fileName])
+            for item in (try? FileManager.default.contentsOfDirectory(at: Self.models.folder, includingPropertiesForKeys: nil)) ?? []
+            where !known.contains(item.lastPathComponent) {
+                do { try FileManager.default.removeItem(at: item) }
+                catch { message = error.localizedDescription }
+            }
+        }
+        await refreshStorage()
+    }
+
+    /// Reads a stored PDF's pages now, so a lecture does not have to wait for it later.
+    private func readSlide(_ name: String) {
+        guard !slidesBeingRead.contains(name), !slides.hasText(name) else { return }
+        slidesBeingRead.insert(name)
+        Task {
+            if await slides.text(of: name) == nil { message = "\(name) 에서 글자를 읽지 못했습니다." }
+            slidesBeingRead.remove(name)
+        }
+    }
+
+    func removeSlide(_ name: String) {
+        slides.remove(name)
+        slideNames = slides.names()
+    }
+
+    func isSlideRead(_ name: String) -> Bool { !slidesBeingRead.contains(name) && slides.hasText(name) }
+
+    /// The stored slides a lecture will be corrected with.
+    func slideName(for job: Job) -> String? {
+        switch job.slide {
+        case .automatic: return SlideMatch.pick(slideNames, for: job.url)
+        case .none: return nil
+        case .named(let name): return slideNames.contains(name) ? name : nil
+        }
+    }
+
+    func setSlide(_ choice: SlideChoice, for id: UUID) {
+        if let index = jobs.firstIndex(where: { $0.id == id }) { jobs[index].slide = choice }
     }
 
     func cancel(_ id: UUID) {
@@ -172,6 +361,32 @@ final class AppModel: ObservableObject {
             jobs[index].status = .cancelled
         }
         persistQueue()
+    }
+
+    /// Puts a failed or cancelled lecture back in line.
+    func retry(_ id: UUID) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].status.canRetry else { return }
+        jobs[index].status = .waiting
+        persistQueue()
+        startNext()
+    }
+
+    func clearFinished() {
+        jobs.removeAll { $0.status.isFinished }
+    }
+
+    func openResult(for lecture: URL) { openResult(LectureFilename.resultName(for: lecture)) }
+
+    func openResult(_ name: String) {
+        if !NSWorkspace.shared.open(resultURL(name)) { message = "결과 파일을 열 수 없습니다." }
+    }
+
+    func revealResults(_ names: Set<String>) {
+        NSWorkspace.shared.activateFileViewerSelecting(names.sorted().map(resultURL))
+    }
+
+    private func resultURL(_ name: String) -> URL {
+        Self.supportRoot.appendingPathComponent("results", isDirectory: true).appendingPathComponent(name)
     }
 
     func export(_ selection: Set<String>, to url: URL) async {
@@ -349,11 +564,17 @@ final class AppModel: ObservableObject {
 
             try Task.checkCancellation()
             updateRunning(job.id, status: .saving)
-            let copyError = try await library.save(output, correction: correction, for: job.url, copyFolder: copyFolder)
+            let note = correctionNote(correction)
+            let copyError = try await library.save(
+                output, correction: correction, note: LectureLibrary.notePrefix + note, for: job.url, copyFolder: copyFolder
+            )
             let warnings = [
                 correction?.failures.first.map { "낱말 교정을 \(correction?.failedEntirely == true ? "하지 못했습니다" : "일부 하지 못했습니다"): \($0)" },
                 copyError.map { "폴더 복사 실패: \($0)" }
             ].compactMap { $0 }
+            if correction != nil, let index = jobs.firstIndex(where: { $0.id == job.id }) {
+                jobs[index].outcome = "낱말 교정 " + note
+            }
             setStatus(job.id, .completed(warning: warnings.isEmpty ? nil : warnings.joined(separator: "\n")))
             persistQueue()
             await refreshResults()
@@ -361,6 +582,19 @@ final class AppModel: ObservableObject {
         } catch {
             setStatus(job.id, Task.isCancelled || error is CancellationError ? .cancelled : .failed(error.localizedDescription))
         }
+    }
+
+    /// How the transcript was corrected, in one line: written at the top of the result and shown in the queue.
+    private func correctionNote(_ log: CorrectionLog?) -> String {
+        guard let log else { return "안 함" }
+        if log.failedEntirely { return "하지 못함" }
+        let method = CorrectionMethod(rawValue: log.method)?.name ?? log.method
+        return [
+            method,
+            log.slides.map { "교안 \($0.dropLast(4))" } ?? "교안 없이 문맥만으로",
+            log.applied.isEmpty ? "고칠 곳 없음" : "\(log.applied.count)곳 고침",
+            log.failures.isEmpty ? nil : "일부는 하지 못함"
+        ].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// Fixes mis-heard words with the chosen assistant. Trouble reaching it never fails the lecture;
@@ -374,9 +608,18 @@ final class AppModel: ObservableObject {
                 method, model: correctionModel(for: method), key: keys.key(for: method)
             ) else { return nil }
             updateRunning(job.id, status: .correcting(0, 0))
-            let found = await slides.slides(for: job.url, in: slidesFolder)
-            log.slides = found?.name
-            let corrector = TranscriptCorrector(backend: backend, slides: found?.text ?? "", glossary: glossary)
+            // The choice can still be changed while the lecture is being transcribed.
+            let current = jobs.first(where: { $0.id == job.id })
+            var name = current.flatMap(slideName)
+            if name == nil, current?.slide == .automatic {
+                // No file is named after the lecture, so look for the slides that talk about the same things.
+                var texts: [String: String] = [:]
+                for candidate in slideNames { texts[candidate] = await slides.text(of: candidate) }
+                name = SlideMatch.pick(texts, matching: output.segments.map(\.text).joined(separator: " "))
+            }
+            let text = name == nil ? nil : await slides.text(of: name!)
+            log.slides = text == nil ? nil : name
+            let corrector = TranscriptCorrector(backend: backend, slides: text ?? "", glossary: glossary)
             let segments = try await corrector.correct(output.segments, log: &log) { [weak self] done, total in
                 await self?.updateRunning(job.id, status: .correcting(done, total))
             }
@@ -392,6 +635,7 @@ final class AppModel: ObservableObject {
     private func refreshResults() async {
         do { results = try await library.resultNames() }
         catch { message = error.localizedDescription }
+        resultNotes = await library.resultNotes()
     }
 
     private func updateRunning(_ id: UUID, status: JobStatus) {
