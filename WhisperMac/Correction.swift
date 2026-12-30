@@ -14,13 +14,22 @@ enum CorrectionMethod: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var label: String {
+    var name: String {
         switch self {
         case .off: return "끔"
-        case .claudeAPI: return "Claude API (키)"
-        case .openAIAPI: return "ChatGPT API (키)"
-        case .claudeCLI: return "Claude Code (구독)"
-        case .codexCLI: return "Codex (구독)"
+        case .claudeAPI: return "Claude API"
+        case .openAIAPI: return "ChatGPT API"
+        case .claudeCLI: return "Claude Code"
+        case .codexCLI: return "Codex"
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .off: return "전사한 그대로 저장"
+        case .claudeAPI, .openAIAPI: return "API 키로 사용 · 쓴 만큼 요금"
+        case .claudeCLI: return "이 맥에 설치된 claude 명령 · 구독으로 사용"
+        case .codexCLI: return "이 맥에 설치된 codex 명령 · 구독으로 사용"
         }
     }
 

@@ -5,9 +5,47 @@ import whisper
 
 enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
     case turbo = "large-v3-turbo"
+    case turboCompact = "large-v3-turbo-q5_0"
     case large = "large-v3"
+    case largeCompact = "large-v3-q5_0"
+    case medium
+    case small
 
     var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .turbo: return "large-v3-turbo"
+        case .turboCompact: return "large-v3-turbo 압축"
+        case .large: return "large-v3"
+        case .largeCompact: return "large-v3 압축"
+        case .medium: return "medium"
+        case .small: return "small"
+        }
+    }
+
+    var size: String {
+        switch self {
+        case .turbo: return "1.6GB"
+        case .turboCompact: return "574MB"
+        case .large: return "3.1GB"
+        case .largeCompact: return "1.1GB"
+        case .medium: return "1.5GB"
+        case .small: return "488MB"
+        }
+    }
+
+    /// What the model is for, in a few words.
+    var note: String {
+        switch self {
+        case .turbo: return "빠르고 정확함"
+        case .turboCompact: return "메모리가 적은 맥에 맞음"
+        case .large: return "가장 큼, 몇 배 느림"
+        case .largeCompact: return "large-v3 를 줄인 것"
+        case .medium: return "한 단계 작은 모델"
+        case .small: return "가장 가볍고 덜 정확함"
+        }
+    }
 
     var fileName: String { "ggml-\(rawValue).bin" }
 
@@ -17,7 +55,7 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// The Silero model whisper.cpp uses to leave out stretches without speech, where Whisper invents text.
-private enum SpeechDetector {
+enum SpeechDetector {
     static let fileName = "ggml-silero-v6.2.0.bin"
     static let downloadURL = URL(string: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/\(fileName)")!
 }
@@ -27,20 +65,39 @@ enum ModelPreparation: Equatable, Sendable {
     case loading
 }
 
+/// Where model files are kept and how they get there.
+struct ModelStore: Sendable {
+    let folder: URL
+
+    func file(for model: SpeechModel) -> URL { folder.appendingPathComponent(model.fileName) }
+
+    func has(_ model: SpeechModel) -> Bool { FileManager.default.fileExists(atPath: file(for: model).path) }
+
+    func download(_ model: SpeechModel, progress: @escaping @Sendable (Double) -> Void) async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let detector = folder.appendingPathComponent(SpeechDetector.fileName)
+        if !FileManager.default.fileExists(atPath: detector.path) {
+            try await ModelDownload.fetch(SpeechDetector.downloadURL, to: detector, progress: { _ in })
+        }
+        // The file only gets its final name once it has arrived whole.
+        try await ModelDownload.fetch(model.downloadURL, to: file(for: model), progress: progress)
+    }
+}
+
 actor WhisperEngine: LectureDecoder {
     private static let sampleRate = 16_000.0
     /// Tokens of the prompt given to the glossary; whisper.cpp uses at most half its text context (224).
     private static let glossaryTokens = 160
     private static let contextCharacters = 120
 
-    private let modelCache: URL
+    private let models: ModelStore
     private var loadedModel: SpeechModel?
     private var context: OpaquePointer?
     private var cachedWindow: LectureWindow?
     private var cachedSamples: [Float] = []
 
-    init(modelCache: URL) {
-        self.modelCache = modelCache
+    init(models: ModelStore) {
+        self.models = models
         whisper_log_set({ _, _, _ in }, nil)
     }
 
@@ -55,31 +112,14 @@ actor WhisperEngine: LectureDecoder {
         return duration
     }
 
-    func prepare(
-        model: SpeechModel,
-        stage: @Sendable (ModelPreparation) async -> Void,
-        downloadProgress: @escaping @Sendable (Double) -> Void
-    ) async throws {
+    /// Loads a model that has already been downloaded.
+    func prepare(model: SpeechModel) throws {
         if loadedModel == model, context != nil { return }
 
         if let context { whisper_free(context) }
         context = nil
         loadedModel = nil
-        try FileManager.default.createDirectory(at: modelCache, withIntermediateDirectories: true)
-
-        let file = modelCache.appendingPathComponent(model.fileName)
-        if !FileManager.default.fileExists(atPath: file.path) {
-            await stage(.downloading(nil))
-            // The file only gets its final name once it has arrived whole.
-            try await ModelDownload.fetch(model.downloadURL, to: file, progress: downloadProgress)
-        }
-        let detector = modelCache.appendingPathComponent(SpeechDetector.fileName)
-        if !FileManager.default.fileExists(atPath: detector.path) {
-            try await ModelDownload.fetch(SpeechDetector.downloadURL, to: detector, progress: { _ in })
-        }
-        try Task.checkCancellation()
-
-        await stage(.loading)
+        let file = models.file(for: model)
         var parameters = whisper_context_default_params()
         parameters.use_gpu = true
         parameters.flash_attn = true
@@ -135,7 +175,7 @@ actor WhisperEngine: LectureDecoder {
         if let minimumSilence = profile.minimumSilence {
             parameters.vad_params.min_silence_duration_ms = Int32((minimumSilence * 1_000).rounded())
         }
-        let detector = modelCache.appendingPathComponent(SpeechDetector.fileName).path
+        let detector = models.folder.appendingPathComponent(SpeechDetector.fileName).path
 
         // The glossary is repeated for every 30 seconds; without one, the previous window's ending opens this one.
         let glossaryPrompt = Self.glossaryPrompt(glossary, context: context)
@@ -245,7 +285,7 @@ private final class CancelFlag: @unchecked Sendable {
 }
 
 /// Downloads a model to a temporary name and moves it into place only when it is complete.
-private final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
     private let progress: @Sendable (Double) -> Void
     private var continuation: CheckedContinuation<Void, Error>?

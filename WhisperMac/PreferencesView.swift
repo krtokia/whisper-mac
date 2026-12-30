@@ -8,79 +8,100 @@ struct PreferencesView: View {
     @State private var glossary = ""
     @State private var isWorking = false
     @State private var saved = false
+    @State private var modelToDelete: SpeechModel?
 
     private var courseName: String {
         course.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Form {
-                Picker("기본 모델", selection: $app.model) {
-                    ForEach(SpeechModel.allCases) { model in
-                        Text(model.rawValue).tag(model)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GroupBox {
+                    VStack(spacing: 0) {
+                        ForEach(SpeechModel.allCases) { model in
+                            if model != SpeechModel.allCases.first { Divider() }
+                            ModelRow(app: app, model: model) { modelToDelete = model }
+                        }
                     }
+                } label: {
+                    Text("전사 모델").font(.headline)
                 }
 
-                LabeledContent("복사할 폴더") {
+                GroupBox {
                     HStack {
                         Text(app.copyFolder?.path ?? "지정 안 함")
+                            .foregroundStyle(app.copyFolder == nil ? .secondary : .primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .help(app.copyFolder?.path ?? "")
+                        Spacer()
                         Button("선택…", action: chooseCopyFolder)
                         Button("해제") { app.copyFolder = nil }
                             .disabled(app.copyFolder == nil)
                     }
+                    .padding(6)
+                } label: {
+                    Text("결과를 복사할 폴더").font(.headline)
                 }
 
-                Toggle("large-v3로 추가 재전사 (준비 중)", isOn: .constant(false))
-                    .disabled(true)
-            }
-
-            Divider()
-
-            Text("과목별 용어집").font(.headline)
-            HStack {
-                TextField("과목 이름", text: $course)
-                    .onSubmit(openCourse)
-                if !app.knownCourses.isEmpty {
-                    Menu("과목 선택") {
-                        ForEach(app.knownCourses, id: \.self) { known in
-                            Button(known) {
-                                course = known
-                                openCourse()
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            TextField("과목 이름", text: $course)
+                                .onSubmit(openCourse)
+                            if !app.knownCourses.isEmpty {
+                                Menu("과목 선택") {
+                                    ForEach(app.knownCourses, id: \.self) { known in
+                                        Button(known) {
+                                            course = known
+                                            openCourse()
+                                        }
+                                    }
+                                }
+                                .fixedSize()
                             }
+                            Button("열기", action: openCourse)
+                                .disabled(courseName.isEmpty || isWorking)
+                        }
+                        .disabled(isWorking)
+
+                        TextEditor(text: $glossary)
+                            .font(.body.monospaced())
+                            .padding(3)
+                            .border(Color.secondary.opacity(0.3))
+                            .frame(height: 110)
+                            .disabled(editingCourse != courseName || isWorking)
+                            .accessibilityLabel("용어집")
+
+                        HStack {
+                            Text("한 줄에 한 낱말")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if saved && editingCourse == courseName {
+                                Text("저장됨").foregroundStyle(.secondary)
+                            }
+                            Button("용어집 저장", action: saveGlossary)
+                                .disabled(editingCourse != courseName || isWorking)
                         }
                     }
-                    .fixedSize()
+                    .padding(6)
+                } label: {
+                    Text("과목별 용어집").font(.headline)
                 }
-                Button("열기", action: openCourse)
-                    .disabled(courseName.isEmpty || isWorking)
             }
-            .disabled(isWorking)
-
-            TextEditor(text: $glossary)
-                .font(.body.monospaced())
-                .padding(3)
-                .border(Color.secondary.opacity(0.3))
-                .frame(minHeight: 90)
-                .disabled(editingCourse != courseName || isWorking)
-                .accessibilityLabel("용어집")
-
-            HStack {
-                Text("한 줄에 한 낱말")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if saved && editingCourse == courseName {
-                    Text("저장됨").foregroundStyle(.secondary)
-                }
-                Button("용어집 저장", action: saveGlossary)
-                    .disabled(editingCourse != courseName || isWorking)
-            }
+            .padding(8)
         }
-        .padding(8)
         .onChange(of: glossary) { _, _ in saved = false }
+        .confirmationDialog(
+            "\(modelToDelete?.name ?? "") 모델을 지울까요?",
+            isPresented: Binding(get: { modelToDelete != nil }, set: { if !$0 { modelToDelete = nil } }),
+            presenting: modelToDelete
+        ) { model in
+            Button("지우기", role: .destructive) { app.deleteModel(model) }
+        } message: { model in
+            Text("\(model.size)가 비워집니다. 다시 쓰려면 새로 받아야 합니다.")
+        }
     }
 
     private func chooseCopyFolder() {
@@ -122,5 +143,77 @@ struct PreferencesView: View {
                 app.message = error.localizedDescription
             }
         }
+    }
+}
+
+/// One model: choose it for transcription on the left, get or remove its file on the right.
+private struct ModelRow: View {
+    @ObservedObject var app: AppModel
+    let model: SpeechModel
+    let delete: () -> Void
+
+    private var state: ModelState { app.modelStates[model] ?? .missing }
+    private var isChosen: Bool { app.model == model }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button { app.model = model } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: isChosen ? "largecircle.fill.circle" : "circle")
+                        .foregroundStyle(isChosen ? Color.accentColor : .secondary)
+                        .imageScale(.large)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(model.name).fontWeight(isChosen ? .semibold : .regular)
+                            if model == .turbo {
+                                Text("권장")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.accentColor.opacity(0.15), in: Capsule())
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        Text(detail)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(model.name) 사용")
+            .accessibilityAddTraits(isChosen ? .isSelected : [])
+
+            switch state {
+            case .missing:
+                Button("받기") { app.downloadModel(model) }
+            case .downloading(let fraction):
+                ProgressView(value: fraction ?? 0)
+                    .frame(width: 90)
+                Text(fraction.map { "\(Int($0 * 100))%" } ?? "…")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, alignment: .trailing)
+                Button("취소") { app.cancelDownload(model) }
+                    .disabled(app.isInUse(model))
+                    .help(app.isInUse(model) ? "이 모델을 기다리는 강의가 있습니다" : "")
+            case .ready:
+                Label("받음", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.callout)
+                Button("지우기", role: .destructive, action: delete)
+                    .disabled(app.isInUse(model))
+                    .help(app.isInUse(model) ? "지금 전사에 쓰는 중입니다" : "")
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 7)
+    }
+
+    private var detail: String {
+        let base = "\(model.size) · \(model.note)"
+        return isChosen && state == .missing ? base + " · 전사를 시작하면 받습니다" : base
     }
 }

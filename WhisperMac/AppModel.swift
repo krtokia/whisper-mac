@@ -54,6 +54,12 @@ enum JobStatus: Equatable {
     }
 }
 
+enum ModelState: Equatable {
+    case missing
+    case downloading(Double?)
+    case ready
+}
+
 struct Job: Identifiable {
     let id = UUID()
     let url: URL
@@ -67,8 +73,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var glossaryCourses: [String] = []
     @Published var message: String?
     @Published private(set) var workingWithResults = false
+    @Published private(set) var modelStates: [SpeechModel: ModelState] = [:]
     @Published var model: SpeechModel {
-        didSet { defaults.set(model.rawValue, forKey: Self.modelKey) }
+        didSet {
+            defaults.set(model.rawValue, forKey: Self.modelKey)
+        }
     }
     @Published var copyFolder: URL? {
         didSet { defaults.set(copyFolder, forKey: Self.copyKey) }
@@ -92,7 +101,11 @@ final class AppModel: ObservableObject {
     private static let supportRoot = URL.applicationSupportDirectory.appendingPathComponent("WhisperMac", isDirectory: true)
     private let defaults = UserDefaults.standard
     private let library = LectureLibrary(root: AppModel.supportRoot)
-    private let engine = WhisperEngine(modelCache: AppModel.supportRoot.appendingPathComponent("models", isDirectory: true))
+    private static let models = ModelStore(folder: AppModel.supportRoot.appendingPathComponent("models", isDirectory: true))
+    private let engine = WhisperEngine(models: AppModel.models)
+    private var downloads: [SpeechModel: Task<Void, Never>] = [:]
+    private var downloadErrors: [SpeechModel: String] = [:]
+    @Published private var runningModel: SpeechModel?
     private let notifications = CompletionNotifications()
     private var activeJob: UUID?
     private var activeTask: Task<Void, Never>?
@@ -130,6 +143,9 @@ final class AppModel: ObservableObject {
             message = error.localizedDescription
         }
         if !jobs.isEmpty { notifications.requestPermission() }
+        refreshModelStates()
+        // A fresh install has no model at all, so the chosen one starts arriving right away.
+        if !modelStates.values.contains(.ready) { download(model) }
         startNext()
     }
 
@@ -199,8 +215,79 @@ final class AppModel: ObservableObject {
     }
 
     func setCorrectionKey(_ key: String, for method: CorrectionMethod) {
+        objectWillChange.send()
         do { try keys.save(key, for: method) }
         catch { message = error.localizedDescription }
+    }
+
+    /// True while a lecture is being transcribed with the model, when it can be neither removed nor stopped.
+    func isInUse(_ model: SpeechModel) -> Bool { runningModel == model }
+
+    func downloadModel(_ model: SpeechModel) { download(model) }
+
+    func cancelDownload(_ model: SpeechModel) {
+        guard !isInUse(model) else { return }
+        downloads[model]?.cancel()
+    }
+
+    func deleteModel(_ model: SpeechModel) {
+        guard modelStates[model] == .ready, !isInUse(model) else { return }
+        do { try FileManager.default.removeItem(at: Self.models.file(for: model)) }
+        catch { message = error.localizedDescription }
+        refreshModelStates()
+    }
+
+    private func refreshModelStates() {
+        for model in SpeechModel.allCases where downloads[model] == nil {
+            modelStates[model] = Self.models.has(model) ? .ready : .missing
+        }
+    }
+
+    private func download(_ model: SpeechModel) {
+        guard downloads[model] == nil, !Self.models.has(model) else { return }
+        downloadErrors[model] = nil
+        modelStates[model] = .downloading(nil)
+        downloads[model] = Task {
+            do {
+                try await Self.models.download(model) { [weak self] fraction in
+                    Task { @MainActor in self?.noteDownload(model, fraction) }
+                }
+            } catch {
+                if !(error is CancellationError) {
+                    downloadErrors[model] = error.localizedDescription
+                    // A waiting lecture reports the failure itself.
+                    if runningModel != model { message = "모델을 받지 못했습니다: \(error.localizedDescription)" }
+                }
+            }
+            downloads[model] = nil
+            refreshModelStates()
+        }
+    }
+
+    private func noteDownload(_ model: SpeechModel, _ fraction: Double) {
+        guard downloads[model] != nil else { return }
+        // Progress arrives many times a second; the screen only needs whole percents.
+        if case .downloading(let shown?) = modelStates[model], Int(shown * 100) == Int(fraction * 100) { return }
+        modelStates[model] = .downloading(fraction)
+        if runningModel == model, let id = activeJob,
+           jobs.first(where: { $0.id == id })?.status.isDownloading == true {
+            updateRunning(id, status: .model(.downloading(fraction)))
+        }
+    }
+
+    /// Waits for a model that is still on its way, starting the download if nobody has.
+    private func waitForModel(_ model: SpeechModel, job: UUID) async throws {
+        refreshModelStates()
+        guard modelStates[model] != .ready else { return }
+        download(model)
+        updateRunning(job, status: .model(.downloading(nil)))
+        while modelStates[model] != .ready {
+            try Task.checkCancellation()
+            if downloads[model] == nil, !Self.models.has(model) {
+                throw ModelError(message: downloadErrors[model] ?? "모델을 받지 못했습니다.")
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
     }
 
     private func startNext() {
@@ -231,21 +318,21 @@ final class AppModel: ObservableObject {
 
         // Without this macOS slows the app to about half speed while its window is in the background.
         let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "강의 전사")
-        defer { ProcessInfo.processInfo.endActivity(activity) }
+        defer {
+            ProcessInfo.processInfo.endActivity(activity)
+            runningModel = nil
+            // A model that would not load has been removed, which the settings should show.
+            refreshModelStates()
+        }
 
         do {
             try Task.checkCancellation()
             let duration = try await engine.duration(of: job.url)
             let glossary = try await library.glossary(for: LectureFilename.course(in: job.url))
-            try await engine.prepare(model: model, stage: { [weak self] preparation in
-                await self?.updateRunning(job.id, status: .model(preparation))
-            }, downloadProgress: { [weak self] fraction in
-                Task { @MainActor in
-                    guard let self,
-                          self.jobs.first(where: { $0.id == job.id })?.status.isDownloading == true else { return }
-                    self.updateRunning(job.id, status: .model(.downloading(fraction)))
-                }
-            })
+            runningModel = model
+            try await waitForModel(model, job: job.id)
+            updateRunning(job.id, status: .model(.loading))
+            try await engine.prepare(model: model)
             var output = try await LecturePipeline(decoder: engine).run(
                 audioURL: job.url, duration: duration, glossary: glossary
             ) { [weak self] progress in
@@ -321,6 +408,11 @@ final class AppModel: ObservableObject {
         let pending = jobs.filter { $0.status.shouldRestore }.map(\.url)
         if let data = try? JSONEncoder().encode(pending) { defaults.set(data, forKey: Self.queueKey) }
     }
+}
+
+private struct ModelError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }
 
 private extension JobStatus {
